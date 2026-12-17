@@ -1,0 +1,21 @@
+---
+- name: Recover Slurm Worker Daemon and Resume Node
+  hosts: "{{ target_node }}"
+  become: yes
+  tasks:
+    - name: Synchronize system clock via Chrony
+      command: chronyc -a makestep
+      ignore_errors: yes
+
+    - name: Restart munge and slurmd services
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+        enabled: yes
+      loop:
+        - munge
+        - slurmd
+
+    - name: Clear DRAIN/DOWN state in Slurm controller
+      delegate_to: cloud-master
+      command: "scontrol update NodeName={{ target_node }} State=RESUME"

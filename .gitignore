@@ -1,0 +1,20 @@
+# Secrets & credentials
+.env
+.env.*
+*.pem
+*.key
+id_ed25519*
+munge.key
+
+# Dependencies & build artifacts
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+dist/
+
+# Logs, dumps & temp files
+*.log
+*.sql
+*.sql.gz
+*.tmp

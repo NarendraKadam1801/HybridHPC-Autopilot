@@ -1,0 +1,10 @@
+---
+- name: Cancel stalled or zombie Slurm jobs on target node
+  hosts: cloud-master
+  become: yes
+  vars:
+    ansible_become_pass: "HybridHPC2026!"
+  tasks:
+    - name: Cancel held or stalled jobs on node
+      command: "scancel --nodelist={{ target_node | default('cloud-worker1') }} --state=RUNNING"
+      ignore_errors: yes

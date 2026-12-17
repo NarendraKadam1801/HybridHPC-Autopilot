@@ -1,0 +1,13 @@
+---
+- name: Safely drain faulted node and ensure cloud-burst partition is active
+  hosts: cloud-master
+  become: yes
+  vars:
+    ansible_become_pass: "HybridHPC2026!"
+    target_node: "cloud-worker1"
+  tasks:
+    - name: Drain faulted target node safely
+      command: "scontrol update NodeName={{ target_node }} State=DRAIN Reason='AIOps_HighRisk_Remediation'"
+      when: target_node != 'cloud-master'
+    - name: Ensure cloud-burst partition is UP
+      command: "scontrol update PartitionName=cloud-burst State=UP"
