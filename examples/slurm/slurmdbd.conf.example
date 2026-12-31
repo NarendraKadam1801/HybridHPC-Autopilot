@@ -1,0 +1,10 @@
+# Example only; use a protected root/slurm-readable file with real credentials set privately.
+AuthType=auth/munge
+DbdHost=cloud-master
+DbdPort=6819
+SlurmUser=slurm
+StorageType=accounting_storage/mysql
+StorageHost=127.0.0.1
+StorageLoc=hpc_slurm_acct
+StorageUser=REPLACE_LOCALLY
+StoragePass=REPLACE_LOCALLY

@@ -1,0 +1,31 @@
+# Illustrative target configuration. Actual exporter installation and labels must be checked.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files:
+  - rules.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['127.0.0.1:9093']
+scrape_configs:
+  - job_name: cluster-nodes
+    static_configs:
+      - targets: ['192.0.2.10:9100']
+        labels: {host: cloud-master}
+      - targets: ['192.0.2.11:9100']
+        labels: {host: cloud-worker1}
+      - targets: ['192.0.2.12:9100']
+        labels: {host: local-node1}
+      - targets: ['192.0.2.13:9100']
+        labels: {host: local-node2}
+  - job_name: slurm-cluster
+    static_configs:
+      - targets: ['192.0.2.10:9341']
+        labels: {host: cloud-master}
+  - job_name: hpc-alertmanager
+    static_configs:
+      - targets: ['127.0.0.1:9093']
+  - job_name: hpc-approvals
+    static_configs:
+      - targets: ['127.0.0.1:9187']

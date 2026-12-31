@@ -1,0 +1,16 @@
+# Illustrative subset, not the original complete production rule set.
+groups:
+  - name: hybrid_hpc_example
+    rules:
+      - alert: HpcTargetUnavailable
+        expr: up == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Monitoring target {{ $labels.instance }} is not responding"
+      - alert: HpcCpuHigh
+        expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{job="cluster-nodes",mode="idle"}[2m]))) > 90
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "CPU usage above 90 percent on {{ $labels.instance }}"

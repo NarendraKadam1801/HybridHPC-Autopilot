@@ -1,0 +1,25 @@
+# Illustrative Slurm 23.11-style configuration; not a live export.
+# Replace addresses and validate resources (slurmd -C) for your lab.
+ClusterName=hybrid-hpc
+SlurmctldHost=cloud-master(192.0.2.10)
+SlurmUser=slurm
+AuthType=auth/munge
+StateSaveLocation=/var/spool/slurmctld
+SlurmdSpoolDir=/var/spool/slurmd
+SlurmctldPort=6817
+SlurmdPort=6818
+SlurmdTimeout=600
+SelectType=select/cons_tres
+SelectTypeParameters=CR_Core_Memory
+TaskPlugin=task/cgroup
+JobAcctGatherType=jobacct_gather/cgroup
+AccountingStorageType=accounting_storage/slurmdbd
+AccountingStorageHost=cloud-master
+JobCompType=jobcomp/filetxt
+JobCompLoc=/var/log/slurm/jobcomp.txt
+# RealMemory is a conservative illustrative allocation, not the actual physical total.
+NodeName=cloud-worker1 NodeAddr=192.0.2.11 CPUs=2 RealMemory=1500 State=UNKNOWN
+NodeName=local-node1 NodeAddr=192.0.2.12 CPUs=2 RealMemory=1500 State=UNKNOWN
+NodeName=local-node2 NodeAddr=192.0.2.13 CPUs=2 RealMemory=1500 State=UNKNOWN
+PartitionName=local-compute Nodes=local-node1,local-node2 Default=YES State=UP MaxTime=01:00:00
+PartitionName=cloud-burst Nodes=cloud-worker1 Default=NO State=UP MaxTime=01:00:00

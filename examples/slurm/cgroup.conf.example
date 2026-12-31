@@ -1,0 +1,4 @@
+# Example only. Check supported keys and cgroup mode against installed Slurm.
+CgroupPlugin=autodetect
+ConstrainCores=yes
+ConstrainRAMSpace=yes

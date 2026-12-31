@@ -1,0 +1,49 @@
+name: Repository validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline source and policy tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate YAML syntax
+        run: |
+          python -m pip install 'PyYAML>=6,<7'
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          paths = list(Path('hpc-ansible').rglob('*.yml')) + list(Path('examples/monitoring').glob('*.yml.example'))
+          for p in paths:
+              yaml.safe_load(p.read_text())
+          print(f'Parsed {len(paths)} configuration/playbook YAML files; no playbooks executed')
+          PY
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: hpc-dashboard/package-lock.json
+      - name: Dashboard freshness tests
+        run: node --test tests/freshness.test.mjs
+      - name: Install and build frontend
+        working-directory: hpc-dashboard
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
