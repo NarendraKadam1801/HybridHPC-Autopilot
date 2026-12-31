@@ -1,0 +1,86 @@
+
+---
+- name: Check Slurm compute node health
+  hosts: head
+  become: false
+  gather_facts: false
+
+  tasks:
+
+    - name: Check Slurm controller availability
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - ping
+      register: controller_status
+      changed_when: false
+
+    - name: Collect compute node status
+      ansible.builtin.command:
+        argv:
+          - sinfo
+          - -N
+          - -h
+          - -o
+          - "%N|%T|%C|%m|%P"
+      register: node_status
+      changed_when: false
+
+    - name: Collect partition information
+      ansible.builtin.command:
+        argv:
+          - sinfo
+          - -h
+          - -o
+          - "%P|%a|%l|%D|%t"
+      register: partition_status
+      changed_when: false
+
+    - name: Verify node and partition information
+      ansible.builtin.assert:
+        that:
+          - controller_status.rc == 0
+          - node_status.rc == 0
+          - partition_status.rc == 0
+        fail_msg: "Unable to collect complete Slurm health information."
+        success_msg: "Slurm health information collected successfully."
+
+    - name: Display compute node health
+      ansible.builtin.debug:
+        msg:
+          - "NODE | STATE | CPU ALLOCATION | MEMORY MB | PARTITION"
+          - "{{ node_status.stdout if node_status.stdout | length > 0 else 'No compute nodes found.' }}"
+
+    - name: Display partition health
+      ansible.builtin.debug:
+        msg:
+          - "PARTITION | AVAILABLE | TIME LIMIT | NODE COUNT | STATE"
+          - "{{ partition_status.stdout if partition_status.stdout | length > 0 else 'No partition records found.' }}"
+
+    - name: Identify unhealthy nodes
+      ansible.builtin.set_fact:
+        unhealthy_nodes: >-
+          {{ node_status.stdout_lines
+             | select('search', '(?i)(down|not_responding|unknown|fail)')
+             | list }}
+
+    - name: Display unhealthy node report
+      ansible.builtin.debug:
+        msg: >-
+          {% if unhealthy_nodes | length > 0 %}
+          ALERT: Nodes requiring attention:
+          {{ unhealthy_nodes | join('\n') }}
+          {% else %}
+          No unhealthy node states detected.
+          {% endif %}
+
+    - name: Display Slurm health summary
+      ansible.builtin.debug:
+        msg:
+          - "Slurm node health check completed."
+          - "Controller: {{ inventory_hostname }}"
+          - "Compute nodes reported: {{ node_status.stdout_lines | length }}"
+          - "Partitions reported: {{ partition_status.stdout_lines | length }}"
+          - "Unhealthy nodes: {{ unhealthy_nodes | length }}"
+          - "Monitoring mode: READ ONLY"
+          - "No cluster configuration was modified."

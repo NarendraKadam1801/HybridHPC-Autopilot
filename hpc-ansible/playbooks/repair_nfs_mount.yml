@@ -1,0 +1,136 @@
+
+---
+- name: Diagnose and repair NFS shared directory
+  hosts: "{{ target_node | default('cloud-worker1') }}"
+  become: false
+  gather_facts: false
+
+  vars:
+    nfs_server_name: cloud-master
+    nfs_server_ip: "192.0.2.10"
+    nfs_export_path: /hpc_share
+    nfs_mount_path: /hpc_share
+    repair_nfs_mount: false
+
+  tasks:
+
+    - name: Validate selected worker
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in groups['workers']
+          - inventory_hostname != 'cloud-master'
+        fail_msg: "This playbook must target a worker node."
+
+    - name: Check NFS server export availability
+      ansible.builtin.command:
+        argv:
+          - showmount
+          - -e
+          - "{{ nfs_server_ip }}"
+      register: nfs_export_check
+      changed_when: false
+      failed_when: false
+
+    - name: Check worker fstab configuration
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -F
+          - "{{ nfs_server_name }}:{{ nfs_export_path }} {{ nfs_mount_path }}"
+          - /etc/fstab
+      register: fstab_check
+      changed_when: false
+      failed_when: false
+
+    - name: Check actual NFS mount
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -rn
+          - -t
+          - nfs,nfs4
+          - -T
+          - "{{ nfs_mount_path }}"
+          - -o
+          - SOURCE,FSTYPE
+      register: nfs_mount_check
+      changed_when: false
+      failed_when: false
+
+    - name: Display initial NFS diagnostic results
+      ansible.builtin.debug:
+        msg:
+          - "Worker: {{ inventory_hostname }}"
+          - "NFS export: {{ 'AVAILABLE' if nfs_export_check.rc == 0 else 'UNAVAILABLE' }}"
+          - "fstab entry: {{ 'FOUND' if fstab_check.rc == 0 else 'NOT FOUND' }}"
+          - "NFS mount: {{ nfs_mount_check.stdout | default('Not mounted') }}"
+          - "Repair mode: {{ repair_nfs_mount }}"
+
+    - name: Check sudo access before attempting repair
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -n
+          - true
+      register: sudo_check
+      changed_when: false
+      failed_when: false
+      when:
+        - repair_nfs_mount | bool
+        - nfs_mount_check.rc != 0
+        - fstab_check.rc == 0
+        - nfs_export_check.rc == 0
+
+    - name: Attempt NFS mount using existing fstab entry
+      become: true
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - 20s
+          - mount
+          - "{{ nfs_mount_path }}"
+      register: repair_mount
+      changed_when: repair_mount.rc == 0
+      failed_when: false
+      when:
+        - repair_nfs_mount | bool
+        - nfs_mount_check.rc != 0
+        - fstab_check.rc == 0
+        - nfs_export_check.rc == 0
+        - sudo_check.rc | default(1) == 0
+
+    - name: Verify NFS mount after repair attempt
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -rn
+          - -t
+          - nfs,nfs4
+          - -T
+          - "{{ nfs_mount_path }}"
+          - -o
+          - SOURCE,FSTYPE
+      register: final_mount_check
+      changed_when: false
+      failed_when: false
+      when: repair_nfs_mount | bool
+
+    - name: Verify repair result
+      ansible.builtin.assert:
+        that:
+          - final_mount_check.rc == 0
+        success_msg: "NFS mount is active and verified."
+        fail_msg: "NFS mount verification failed."
+      when: repair_nfs_mount | bool
+
+    - name: Display final NFS status
+      ansible.builtin.debug:
+        msg:
+          - "NFS diagnostic completed."
+          - "Worker: {{ inventory_hostname }}"
+          - >-
+            Status: {{
+            'MOUNTED' if
+            (final_mount_check.rc | default(nfs_mount_check.rc)) == 0
+            else 'NOT MOUNTED' }}
+          - "No fstab or export configuration was modified."

@@ -1,0 +1,15 @@
+.ins{background:#0d1526;color:#e2e8f0;border:1px solid #1e293b;border-radius:12px;margin:12px 0;padding:16px;text-align:left;overflow-wrap:anywhere;font:14px/1.6 ui-monospace,monospace}
+.ins summary{cursor:pointer;font-weight:700}
+.ins small,.ins p{color:#b5c4dc;font-size:13px}
+.ins summary small{display:inline-block;margin-inline-start:8px}
+.ins .igroup{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:24px}
+.ins h3{color:#fff;font-size:16px;margin:18px 0 8px}
+.ins button,.ins select{background:#122640;color:#e0f2fe;min-height:44px;max-width:100%;border:1px solid #365170;padding:8px 12px;border-radius:8px;cursor:pointer;white-space:normal}
+.ins :focus-visible{outline:2px solid #38bdf8;outline-offset:3px}
+.ins .itrace{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px;padding:10px 0;border-bottom:1px solid #1e293b}
+.ins .itrace small,.ins svg{width:100%}
+.ins svg{height:44px;background:#070b14}
+.ins .mesh{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:10px;margin-top:16px}
+.ins .mesh strong{grid-column:1/-1}
+.ins .mesh div{border-left:2px solid #38bdf8;padding:8px 10px;background:#070b14;font-size:13px}
+@media(max-width:480px){.ins{padding:10px}.ins summary small{display:block;margin:5px 0}.ins select,.ins button{width:100%}dialog[open]{box-sizing:border-box;max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:16px}dialog input,dialog button{max-width:100%;box-sizing:border-box;min-height:44px}}

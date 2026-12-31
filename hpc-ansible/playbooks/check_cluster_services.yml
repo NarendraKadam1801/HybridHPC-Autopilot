@@ -1,0 +1,100 @@
+
+---
+- name: Check HPC cluster service health
+  hosts: "{{ target_node | default('cloud-worker1') }}"
+  become: false
+  gather_facts: false
+
+  vars:
+    nfs_mount_path: /hpc_share
+
+    mandatory_services:
+      - tailscaled
+      - munge
+      - slurmd
+
+    optional_services:
+      - prometheus
+      - postgresql
+
+  tasks:
+
+    - name: Validate selected worker
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in groups['workers']
+        fail_msg: "Only HPC worker nodes can be checked."
+
+    - name: Check mandatory and optional services
+      ansible.builtin.shell: |
+        for service in {{ (mandatory_services + optional_services) | join(' ') }}; do
+          unit="${service}.service"
+          load_state=$(systemctl show "$unit" --property=LoadState --value 2>/dev/null)
+
+          if [ "$load_state" != "loaded" ]; then
+            printf '%s: NOT INSTALLED\n' "$service"
+          else
+            service_state=$(systemctl is-active "$unit" 2>/dev/null || true)
+            printf '%s: %s\n' "$service" "${service_state:-unknown}"
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: service_health
+      changed_when: false
+      failed_when: false
+
+    - name: Trigger NFS automount and check directory access
+      ansible.builtin.command:
+        argv:
+          - stat
+          - -c
+          - "%A %U:%G %n"
+          - "{{ nfs_mount_path }}"
+      register: nfs_access
+      changed_when: false
+      failed_when: false
+
+    - name: Check actual NFS filesystem
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -rn
+          - -t
+          - nfs,nfs4
+          - -T
+          - "{{ nfs_mount_path }}"
+          - -o
+          - SOURCE,FSTYPE
+      register: nfs_status
+      changed_when: false
+      failed_when: false
+
+    - name: Display service health
+      ansible.builtin.debug:
+        msg: "{{ service_health.stdout_lines | default(['Service information unavailable']) }}"
+
+    - name: Display NFS directory access
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'NFS DIRECTORY ACCESSIBLE: ' ~ nfs_access.stdout
+          if nfs_access.rc == 0
+          else 'NFS DIRECTORY ACCESS FAILED: ' ~ (nfs_access.stderr | default('Unknown error')) }}
+
+    - name: Display NFS mount status
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'NFS MOUNT ACTIVE: ' ~ nfs_status.stdout
+          if nfs_status.rc == 0
+          else 'NFS MOUNT NOT ACTIVE' }}
+
+    - name: Display service monitoring summary
+      ansible.builtin.debug:
+        msg:
+          - "Service health check completed."
+          - "Worker: {{ inventory_hostname }}"
+          - "Mandatory services checked: {{ mandatory_services | length }}"
+          - "Optional services checked: {{ optional_services | length }}"
+          - "NFS directory access: {{ 'OK' if nfs_access.rc == 0 else 'FAILED' }}"
+          - "NFS mount: {{ 'ACTIVE' if nfs_status.rc == 0 else 'NOT ACTIVE' }}"
+          - "No services were restarted or modified."

@@ -1,0 +1,191 @@
+
+---
+- name: Check hybrid HPC cluster connectivity
+  hosts: head
+  become: false
+  gather_facts: false
+
+  vars:
+    ssh_port: 22
+    tailscale_timeout: 5s
+
+  tasks:
+
+    # STEP 1: Check Tailscale service on master
+    - name: Check Tailscale service
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - tailscaled
+      register: master_tailscale_service
+      changed_when: false
+      failed_when: false
+
+    - name: Get master Tailscale IP
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - ip
+          - -4
+      register: master_tailscale_ip
+      changed_when: false
+      failed_when: false
+
+    # STEP 2: Check Slurm controller
+    - name: Check Slurm controller service
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - slurmctld
+      register: controller_service
+      changed_when: false
+      failed_when: false
+
+    - name: Check Slurm controller response
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - ping
+      register: controller_ping
+      changed_when: false
+      failed_when: false
+
+    # STEP 3: Test Tailscale connectivity to workers
+    - name: Ping worker nodes through Tailscale
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - ping
+          - --timeout={{ tailscale_timeout }}
+          - "{{ hostvars[item].ansible_host | default(item) }}"
+      loop: "{{ groups['workers'] }}"
+      register: tailscale_checks
+      changed_when: false
+      failed_when: false
+      loop_control:
+        label: "{{ item }}"
+
+    # STEP 4: Test SSH connectivity
+    - name: Check SSH port availability on workers
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[item].ansible_host | default(item) }}"
+        port: "{{ hostvars[item].ansible_port | default(ssh_port) }}"
+        state: started
+        timeout: 5
+        connect_timeout: 3
+      loop: "{{ groups['workers'] }}"
+      register: ssh_checks
+      changed_when: false
+      ignore_errors: true
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Verify authenticated Ansible access via SSH
+      ansible.builtin.ping:
+      delegate_to: "{{ item }}"
+      loop: "{{ groups['workers'] }}"
+      register: login_checks
+      changed_when: false
+      ignore_errors: true
+      ignore_unreachable: true
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Initialize connectivity results
+      ansible.builtin.set_fact:
+        tcp_workers: []
+        login_workers: []
+
+    - name: Count confirmed TCP connections
+      ansible.builtin.set_fact:
+        tcp_workers: "{{ (tcp_workers + [item.item]) | unique | list }}"
+      loop: "{{ ssh_checks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when:
+        - item.state | default('') == 'started'
+        - not (item.failed | default(false) | bool)
+        - not (item.skipped | default(false) | bool)
+        - not (item.unreachable | default(false) | bool)
+
+    - name: Count successful remote Ansible replies
+      ansible.builtin.set_fact:
+        login_workers: "{{ (login_workers + [item.item]) | unique | list }}"
+      loop: "{{ login_checks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when:
+        - item.ping | default('') == 'pong'
+        - not (item.failed | default(false) | bool)
+        - not (item.skipped | default(false) | bool)
+        - not (item.unreachable | default(false) | bool)
+
+    # STEP 5: Check worker registration in Slurm
+    - name: Check Slurm worker registration
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - show
+          - node
+          - "{{ item }}"
+      loop: "{{ groups['workers'] }}"
+      register: slurm_checks
+      changed_when: false
+      failed_when: false
+      loop_control:
+        label: "{{ item }}"
+
+    # STEP 6: Display master status
+    - name: Display master connectivity status
+      ansible.builtin.debug:
+        msg:
+          - "Master: {{ inventory_hostname }}"
+          - "Tailscale service: {{ master_tailscale_service.stdout | default('Unknown') }}"
+          - "Master Tailscale IP: {{ master_tailscale_ip.stdout | default('Unavailable') }}"
+          - "Slurm controller: {{ controller_service.stdout | default('Unknown') }}"
+          - "Controller response: {{ controller_ping.stdout | default('Unavailable') }}"
+
+    # STEP 7: Display Tailscale results
+    - name: Report Tailscale connectivity
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item }}:
+          {{ 'CONNECTED' if item.rc == 0 else 'UNREACHABLE' }}
+          - {{ item.stdout | default(item.msg | default('No response')) }}
+      loop: "{{ tailscale_checks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Report port and authenticated access separately
+      ansible.builtin.debug:
+        msg: >-
+          {{ item }} TCP={{ 'OPEN' if item in tcp_workers else 'UNCONFIRMED' }}
+          Ansible={{ 'VERIFIED' if item in login_workers else 'UNCONFIRMED' }}
+      loop: "{{ groups['workers'] }}"
+
+    # STEP 9: Display Slurm registration results
+    - name: Report Slurm worker registration
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item }}:
+          {{ 'REGISTERED' if item.rc == 0 else 'NOT REGISTERED' }}
+          {% if item.rc == 0 %}
+          - {{ item.stdout | regex_search('State=[^ ]+') | default('State unknown', true) }}
+          {% endif %}
+      loop: "{{ slurm_checks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # STEP 10: Final diagnostic summary
+    - name: Display connectivity summary
+      ansible.builtin.debug:
+        msg:
+          - "Cluster connectivity diagnostic completed."
+          - "Workers checked: {{ groups['workers'] | length }}"
+          - "Tailscale reachable: {{ tailscale_checks.results | selectattr('rc', 'equalto', 0) | list | length }}"
+          - "SSH ports open: {{ tcp_workers | length }}/{{ groups['workers'] | length }}"
+          - "Authenticated Ansible access: {{ login_workers | length }}/{{ groups['workers'] | length }}"
+          - "Slurm registered: {{ slurm_checks.results | selectattr('rc', 'equalto', 0) | list | length }}"
+          - "No automatic remediation was performed."

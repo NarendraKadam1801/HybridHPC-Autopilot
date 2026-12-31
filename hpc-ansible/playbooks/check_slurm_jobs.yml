@@ -1,0 +1,93 @@
+
+---
+- name: Monitor Slurm job queue
+  hosts: head
+  become: false
+  gather_facts: false
+
+  tasks:
+
+    - name: Verify Slurm controller availability
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - ping
+      register: slurm_controller
+      changed_when: false
+      failed_when: false
+
+    - name: Verify Slurm controller response
+      ansible.builtin.assert:
+        that:
+          - slurm_controller.rc == 0
+        fail_msg: "Slurm controller is unavailable."
+        success_msg: "Slurm controller is responding."
+
+    - name: Collect all Slurm jobs
+      ansible.builtin.command:
+        argv:
+          - squeue
+          - --noheader
+          - "--format=%i|%u|%t|%P|%M|%N|%R"
+      register: all_jobs
+      changed_when: false
+      failed_when: false
+
+    - name: Collect running job IDs
+      ansible.builtin.command:
+        argv:
+          - squeue
+          - --noheader
+          - --states=RUNNING
+          - --format=%i
+      register: running_jobs
+      changed_when: false
+      failed_when: false
+
+    - name: Collect pending job IDs
+      ansible.builtin.command:
+        argv:
+          - squeue
+          - --noheader
+          - --states=PENDING
+          - --format=%i
+      register: pending_jobs
+      changed_when: false
+      failed_when: false
+
+    - name: Verify job queue collection
+      ansible.builtin.assert:
+        that:
+          - all_jobs.rc == 0
+          - running_jobs.rc == 0
+          - pending_jobs.rc == 0
+        fail_msg: "Unable to collect complete Slurm job information."
+        success_msg: "Slurm job information collected successfully."
+
+    - name: Display job queue details
+      ansible.builtin.debug:
+        msg:
+          - "Job format: JOB_ID | USER | STATE | PARTITION | TIME | NODE | REASON"
+          - "{{ all_jobs.stdout if all_jobs.stdout | length > 0 else 'No jobs currently in the queue.' }}"
+
+    - name: Display running jobs
+      ansible.builtin.debug:
+        msg:
+          - "Running job count: {{ running_jobs.stdout_lines | length }}"
+          - "{{ running_jobs.stdout if running_jobs.stdout | length > 0 else 'No running jobs.' }}"
+
+    - name: Display pending jobs
+      ansible.builtin.debug:
+        msg:
+          - "Pending job count: {{ pending_jobs.stdout_lines | length }}"
+          - "{{ pending_jobs.stdout if pending_jobs.stdout | length > 0 else 'No pending jobs.' }}"
+
+    - name: Display Slurm monitoring summary
+      ansible.builtin.debug:
+        msg:
+          - "Slurm job monitoring completed."
+          - "Controller: {{ inventory_hostname }}"
+          - "Total jobs: {{ all_jobs.stdout_lines | length }}"
+          - "Running jobs: {{ running_jobs.stdout_lines | length }}"
+          - "Pending jobs: {{ pending_jobs.stdout_lines | length }}"
+          - "No jobs were modified or cancelled."

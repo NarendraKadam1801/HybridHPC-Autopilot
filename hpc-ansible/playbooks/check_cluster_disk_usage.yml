@@ -1,0 +1,101 @@
+
+---
+- name: Monitor HPC cluster disk usage
+  hosts: "{{ target_node | default('cloud-worker1') }}"
+  become: false
+  gather_facts: false
+
+  vars:
+    warning_threshold: 80
+    critical_threshold: 95
+
+  tasks:
+
+    - name: Check root filesystem disk usage
+      ansible.builtin.command:
+        argv:
+          - df
+          - -P
+          - /
+      register: disk_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Check root filesystem inode usage
+      ansible.builtin.command:
+        argv:
+          - df
+          - -Pi
+          - /
+      register: inode_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Verify disk monitoring commands
+      ansible.builtin.assert:
+        that:
+          - disk_usage.rc == 0
+          - inode_usage.rc == 0
+          - disk_usage.stdout_lines | length >= 2
+          - inode_usage.stdout_lines | length >= 2
+        fail_msg: "Unable to collect filesystem usage information."
+        success_msg: "Disk and inode information collected successfully."
+
+    - name: Calculate disk usage percentage
+      ansible.builtin.set_fact:
+        disk_percent: "{{ disk_usage.stdout_lines[-1].split()[4] | regex_replace('%', '') | int }}"
+
+    - name: Calculate inode usage percentage
+      ansible.builtin.set_fact:
+        inode_percent: "{{ inode_usage.stdout_lines[-1].split()[4] | regex_replace('%', '') | int }}"
+
+    - name: Display disk usage
+      ansible.builtin.debug:
+        msg:
+          - "Node: {{ inventory_hostname }}"
+          - "Root filesystem:"
+          - "{{ disk_usage.stdout }}"
+          - "Disk usage: {{ disk_percent }}%"
+
+    - name: Display inode usage
+      ansible.builtin.debug:
+        msg:
+          - "Inode usage:"
+          - "{{ inode_usage.stdout }}"
+          - "Inode usage percentage: {{ inode_percent }}%"
+
+    - name: Identify disk health status
+      ansible.builtin.debug:
+        msg: >-
+          {% if disk_percent | int >= critical_threshold %}
+          CRITICAL: Disk usage is {{ disk_percent }}%.
+          Immediate attention required.
+          {% elif disk_percent | int >= warning_threshold %}
+          WARNING: Disk usage is {{ disk_percent }}%.
+          Storage monitoring required.
+          {% else %}
+          HEALTHY: Disk usage is {{ disk_percent }}%.
+          {% endif %}
+
+    - name: Identify inode health status
+      ansible.builtin.debug:
+        msg: >-
+          {% if inode_percent | int >= critical_threshold %}
+          CRITICAL: Inode usage is {{ inode_percent }}%.
+          {% elif inode_percent | int >= warning_threshold %}
+          WARNING: Inode usage is {{ inode_percent }}%.
+          {% else %}
+          HEALTHY: Inode usage is {{ inode_percent }}%.
+          {% endif %}
+
+    - name: Display disk monitoring summary
+      ansible.builtin.debug:
+        msg:
+          - "Cluster disk monitoring completed."
+          - "Node: {{ inventory_hostname }}"
+          - "Disk usage: {{ disk_percent }}%"
+          - "Inode usage: {{ inode_percent }}%"
+          - "Warning threshold: {{ warning_threshold }}%"
+          - "Critical threshold: {{ critical_threshold }}%"
+          - "Monitoring mode: READ ONLY"
+          - "No files were deleted or modified."

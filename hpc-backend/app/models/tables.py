@@ -1,4 +1,7 @@
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import (
+    BigInteger, Boolean, Column, DateTime, Float, ForeignKey,
+    Integer, Numeric, String, Text, func
+)
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from app.database import Base
 
@@ -82,7 +85,7 @@ class RcaReport(Base):
     ai_model = Column(String(100))
     root_cause = Column(Text, nullable=False)
     recommended_action = Column(Text)
-    confidence_score = Column(Numeric(5, 4))
+    confidence_score = Column(Numeric)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 class ApprovalRequest(Base):
@@ -121,9 +124,9 @@ class VerificationResult(Base):
 class AuditLog(Base):
     __tablename__ = "audit_logs"
     audit_id = Column(BigInteger, primary_key=True)
-    admin_id = Column(BigInteger, ForeignKey("admins.admin_id", ondelete="SET NULL"))
-    incident_id = Column(BigInteger, ForeignKey("incidents.incident_id", ondelete="SET NULL"))
-    actor_type = Column(String(30), nullable=False, default="ADMIN")
-    action = Column(String(150), nullable=False)
+    admin_id = Column(BigInteger, ForeignKey("admins.admin_id", ondelete="RESTRICT"))
+    incident_id = Column(BigInteger, ForeignKey("incidents.incident_id", ondelete="RESTRICT"))
+    actor_type = Column(String(50), nullable=False)
+    action = Column(String(100), nullable=False)
     details = Column(JSONB)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

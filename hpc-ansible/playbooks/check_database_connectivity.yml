@@ -1,0 +1,149 @@
+---
+- name: Check PostgreSQL database connectivity
+  hosts: head
+  become: false
+  gather_facts: false
+
+  vars:
+    postgres_container: "hpc-postgres"
+    postgres_user: "hpc_user"
+    postgres_database: "hybrid_hpc_db"
+
+  tasks:
+    - name: Check Docker service status
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - docker
+      register: docker_service
+      changed_when: false
+      failed_when: false
+
+    - name: Verify Docker service is active
+      ansible.builtin.assert:
+        that:
+          - docker_service.rc == 0
+        fail_msg: "Docker service is not active."
+        success_msg: "Docker service is active."
+
+    - name: Inspect PostgreSQL Docker container
+      become: true
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - "{{ postgres_container }}"
+      register: postgres_inspect
+      changed_when: false
+      failed_when: false
+
+    - name: Verify PostgreSQL container exists
+      ansible.builtin.assert:
+        that:
+          - postgres_inspect.rc == 0
+        fail_msg: "PostgreSQL Docker container was not found."
+        success_msg: "PostgreSQL Docker container was found."
+
+    - name: Read PostgreSQL container information
+      ansible.builtin.set_fact:
+        postgres_container_info: "{{ (postgres_inspect.stdout | from_json | first) }}"
+
+    - name: Verify PostgreSQL container is running
+      ansible.builtin.assert:
+        that:
+          - postgres_container_info.State.Status == "running"
+        fail_msg: "PostgreSQL container is not running."
+        success_msg: "PostgreSQL container is running."
+
+    - name: Display PostgreSQL container health
+      ansible.builtin.debug:
+        msg:
+          - "Container: {{ postgres_container }}"
+          - "Status: {{ postgres_container_info.State.Status }}"
+          - "Health: {{ postgres_container_info.State.Health.Status | default('Health check not configured') }}"
+
+    - name: Check PostgreSQL readiness
+      become: true
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - --user
+          - postgres
+          - "{{ postgres_container }}"
+          - pg_isready
+          - -U
+          - "{{ postgres_user }}"
+          - -d
+          - "{{ postgres_database }}"
+      register: postgres_readiness
+      changed_when: false
+      failed_when: false
+
+    - name: Verify PostgreSQL is accepting connections
+      ansible.builtin.assert:
+        that:
+          - postgres_readiness.rc == 0
+        fail_msg: "PostgreSQL is not accepting database connections."
+        success_msg: "PostgreSQL is accepting database connections."
+
+    - name: Execute SQL connectivity test
+      become: true
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - --user
+          - postgres
+          - "{{ postgres_container }}"
+          - psql
+          - -U
+          - "{{ postgres_user }}"
+          - -d
+          - "{{ postgres_database }}"
+          - -v
+          - ON_ERROR_STOP=1
+          - -tAc
+          - "SELECT current_database() || '|' || current_user;"
+      register: postgres_sql_test
+      changed_when: false
+      failed_when: false
+
+    - name: Verify SQL query execution
+      ansible.builtin.assert:
+        that:
+          - postgres_sql_test.rc == 0
+          - postgres_sql_test.stdout | trim | length > 0
+        fail_msg: "PostgreSQL SQL connectivity test failed."
+        success_msg: "PostgreSQL SQL query executed successfully."
+
+    - name: Check application schema table count
+      become: true
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - --user
+          - postgres
+          - "{{ postgres_container }}"
+          - psql
+          - -U
+          - "{{ postgres_user }}"
+          - -d
+          - "{{ postgres_database }}"
+          - -tAc
+          - "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';"
+      register: table_count_check
+      changed_when: false
+      failed_when: false
+
+    - name: Display database health summary
+      ansible.builtin.debug:
+        msg:
+          - "PostgreSQL database health check completed."
+          - "Docker service: {{ docker_service.stdout | trim }}"
+          - "Container: {{ postgres_container }} ({{ postgres_container_info.State.Status }})"
+          - "Database & User: {{ postgres_sql_test.stdout | trim }}"
+          - "Public Schema Tables Found: {{ table_count_check.stdout | trim }}"
+          - "Monitoring mode: Diagnostic (read-only)"

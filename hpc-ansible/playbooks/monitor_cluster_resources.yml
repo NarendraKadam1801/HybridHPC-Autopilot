@@ -1,0 +1,119 @@
+
+---
+- name: Monitor HPC worker resource utilization
+  hosts: "{{ target_node | default('cloud-worker1') }}"
+  become: false
+  gather_facts: false
+
+  tasks:
+
+    - name: Validate selected worker
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in groups['workers']
+        fail_msg: "Only HPC worker nodes can be monitored."
+
+    - name: Collect CPU utilization
+      ansible.builtin.shell: |
+        vmstat 1 2 | awk 'NR==4 {
+          printf "%.1f%%", 100-$15
+        }'
+      args:
+        executable: /bin/bash
+      register: cpu_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Collect memory information
+      ansible.builtin.command:
+        argv:
+          - free
+          - -m
+      register: memory_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Collect root disk utilization
+      ansible.builtin.command:
+        argv:
+          - df
+          - -P
+          - /
+      register: disk_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Collect system load average
+      ansible.builtin.command:
+        argv:
+          - cat
+          - /proc/loadavg
+      register: system_load
+      changed_when: false
+      failed_when: false
+
+    - name: Collect node uptime
+      ansible.builtin.command:
+        argv:
+          - uptime
+          - -p
+      register: node_uptime
+      changed_when: false
+      failed_when: false
+
+    - name: Check Slurm node state on controller
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - show
+          - node
+          - "{{ inventory_hostname }}"
+      delegate_to: cloud-master
+      register: slurm_node_status
+      changed_when: false
+      failed_when: false
+
+    - name: Display CPU utilization
+      ansible.builtin.debug:
+        msg: >-
+          CPU utilization on {{ inventory_hostname }}:
+          {{ cpu_usage.stdout | default('Unavailable', true) }}
+
+    - name: Display memory information
+      ansible.builtin.debug:
+        msg: "{{ memory_usage.stdout | default('Memory data unavailable', true) }}"
+
+    - name: Display disk information
+      ansible.builtin.debug:
+        msg: "{{ disk_usage.stdout | default('Disk data unavailable', true) }}"
+
+    - name: Display system load
+      ansible.builtin.debug:
+        msg: >-
+          Load average (1, 5, 15 minutes):
+          {{ system_load.stdout | default('Unavailable', true) }}
+
+    - name: Display node uptime
+      ansible.builtin.debug:
+        msg: "{{ node_uptime.stdout | default('Uptime unavailable', true) }}"
+
+    - name: Display Slurm node state
+      ansible.builtin.debug:
+        msg: >-
+          Slurm status for {{ inventory_hostname }}:
+          {{ slurm_node_status.stdout |
+          regex_search('State=[^ ]+') |
+          default('State unavailable', true)
+          if slurm_node_status.rc == 0
+          else 'Controller query failed' }}
+
+    - name: Display monitoring summary
+      ansible.builtin.debug:
+        msg:
+          - "Resource monitoring completed."
+          - "Node: {{ inventory_hostname }}"
+          - "CPU collection: {{ 'OK' if cpu_usage.rc == 0 else 'FAILED' }}"
+          - "Memory collection: {{ 'OK' if memory_usage.rc == 0 else 'FAILED' }}"
+          - "Disk collection: {{ 'OK' if disk_usage.rc == 0 else 'FAILED' }}"
+          - "Slurm query: {{ 'OK' if slurm_node_status.rc == 0 else 'FAILED' }}"
+          - "No system configuration was modified."

@@ -1,0 +1,42 @@
+---
+- name: Cancel one confirmed Slurm job
+  hosts: head
+  gather_facts: false
+  any_errors_fatal: true
+  serial: 1
+  vars:
+    operation: cancel
+    selected: "{{ target_job_id | default('') | string }}"
+  tasks:
+    - name: Validate requested target
+      ansible.builtin.assert:
+        that:
+          - selected | length > 0
+          - selected is match("^[1-9][0-9]{0,9}$")
+          - apply_change | default(false) is boolean
+    - name: Run guarded cancel procedure
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "{{ lookup('ansible.builtin.file', playbook_dir + '/files/operations.py') }}"
+        stdin: "{{ request | to_json }}"
+        expand_argument_vars: false
+      vars:
+        request:
+          action: "{{ operation }}"
+          target: "{{ selected | string }}"
+          apply: "{{ (apply_change | default(false)) and not ansible_check_mode }}"
+          confirmation: "{{ confirm_target | default('') }}"
+          candidate: "{{ candidate_id | default('') }}"
+          cleanup_confirm: "{{ cleanup_confirm | default(false) }}"
+          enable: "{{ enable_partition | default(false) }}"
+      become: false
+      check_mode: false
+      changed_when: request.apply
+      register: outcome
+    - name: Show verified result
+      ansible.builtin.debug:
+        msg: "{{ outcome.stdout | from_json }}"
+      when: outcome is not skipped

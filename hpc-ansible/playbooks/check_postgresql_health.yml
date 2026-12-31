@@ -1,0 +1,99 @@
+
+---
+- name: Check PostgreSQL Docker container health
+  hosts: head
+  become: true
+  gather_facts: false
+
+  vars:
+    postgres_container: hpc-postgres
+
+  tasks:
+
+    - name: Check Docker service
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - docker
+      register: docker_service
+      changed_when: false
+      failed_when: false
+
+    - name: Verify Docker service
+      ansible.builtin.assert:
+        that:
+          - docker_service.rc == 0
+        fail_msg: "Docker service is not active."
+        success_msg: "Docker service is active."
+
+    - name: Inspect PostgreSQL container status
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - "{{ '{{' }}.State.Status{{ '}}' }}"
+          - "{{ postgres_container }}"
+      register: postgres_container_status
+      changed_when: false
+      failed_when: false
+
+    - name: Inspect PostgreSQL container health
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - "{{ '{{' }}if .State.Health{{ '}}' }}{{ '{{' }}.State.Health.Status{{ '}}' }}{{ '{{' }}else{{ '}}' }}no-healthcheck{{ '{{' }}end{{ '}}' }}"
+          - "{{ postgres_container }}"
+      register: postgres_container_health
+      changed_when: false
+      failed_when: false
+      when: postgres_container_status.rc == 0
+
+    - name: Check PostgreSQL readiness inside container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ postgres_container }}"
+          - pg_isready
+      register: postgres_readiness
+      changed_when: false
+      failed_when: false
+      when: postgres_container_status.stdout | default('') == "running"
+
+    - name: Display Docker service status
+      ansible.builtin.debug:
+        msg: "Docker service: {{ docker_service.stdout | default('unknown') }}"
+
+    - name: Display PostgreSQL container status
+      ansible.builtin.debug:
+        msg:
+          - "Container: {{ postgres_container }}"
+          - "Status: {{ postgres_container_status.stdout | default('not found') }}"
+          - "Health: {{ postgres_container_health.stdout | default('not checked') }}"
+
+    - name: Display PostgreSQL readiness
+      ansible.builtin.debug:
+        msg: >-
+          {% if postgres_readiness.rc | default(1) == 0 %}
+          PostgreSQL is accepting connections inside the container.
+          {{ postgres_readiness.stdout }}
+          {% else %}
+          PostgreSQL readiness check failed or was skipped.
+          {{ postgres_readiness.stderr | default('No response') }}
+          {% endif %}
+
+    - name: Display PostgreSQL health summary
+      ansible.builtin.debug:
+        msg:
+          - "PostgreSQL Docker health check completed."
+          - "Host: {{ inventory_hostname }}"
+          - "Container: {{ postgres_container }}"
+          - "Container status: {{ postgres_container_status.stdout | default('unknown') }}"
+          - "Container health: {{ postgres_container_health.stdout | default('not checked') }}"
+          - "Readiness: {{ postgres_readiness.stdout | default('not checked') }}"
+          - "Monitoring mode: READ ONLY"
+          - "No database records or configuration were modified."

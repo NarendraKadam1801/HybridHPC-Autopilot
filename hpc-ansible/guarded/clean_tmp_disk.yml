@@ -1,0 +1,44 @@
+---
+- name: Review stale temporary files
+  hosts: workers
+  gather_facts: false
+  any_errors_fatal: true
+  serial: 1
+  vars:
+    operation: clean
+    selected: "{{ target_node | default('cloud-worker1') | string }}"
+  tasks:
+    - name: Validate requested target
+      ansible.builtin.assert:
+        that:
+          - selected | length > 0
+          - selected in groups['workers']
+          - apply_change | default(false) is boolean
+          - selected in ansible_play_hosts_all
+    - name: Run guarded clean procedure
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "{{ lookup('ansible.builtin.file', playbook_dir + '/files/operations.py') }}"
+        stdin: "{{ request | to_json }}"
+        expand_argument_vars: false
+      vars:
+        request:
+          action: "{{ operation }}"
+          target: "{{ selected | string }}"
+          apply: "{{ (apply_change | default(false)) and not ansible_check_mode }}"
+          confirmation: "{{ confirm_target | default('') }}"
+          candidate: "{{ candidate_id | default('') }}"
+          cleanup_confirm: "{{ cleanup_confirm | default(false) }}"
+          enable: "{{ enable_partition | default(false) }}"
+      become: true
+      check_mode: false
+      changed_when: request.apply
+      register: outcome
+      when: inventory_hostname == selected
+    - name: Show verified result
+      ansible.builtin.debug:
+        msg: "{{ outcome.stdout | from_json }}"
+      when: outcome is not skipped
