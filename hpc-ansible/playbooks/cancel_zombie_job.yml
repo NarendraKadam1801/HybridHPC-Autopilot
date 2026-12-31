@@ -1,10 +1,121 @@
+
 ---
-- name: Cancel stalled or zombie Slurm jobs on target node
-  hosts: cloud-master
-  become: yes
+- name: Safely cancel a selected stalled Slurm job
+  hosts: head
+  become: true
+  gather_facts: false
+
   vars:
-    ansible_become_pass: "HybridHPC2026!"
+    allowed_job_states:
+      - RUNNING
+      - PENDING
+      - CONFIGURING
+      - SUSPENDED
+
   tasks:
-    - name: Cancel held or stalled jobs on node
-      command: "scancel --nodelist={{ target_node | default('cloud-worker1') }} --state=RUNNING"
-      ignore_errors: yes
+
+    # STEP 1: Validate the input job ID
+    - name: Validate target job ID
+      ansible.builtin.assert:
+        that:
+          - target_job_id is defined
+          - target_job_id | string is match('^[0-9]+(_[0-9]+)?$')
+        fail_msg: >
+          Provide a valid target_job_id.
+          Example: -e target_job_id=12345
+
+    # STEP 2: Check whether Slurm controller is responding
+    - name: Check Slurm controller availability
+      ansible.builtin.command:
+        cmd: scontrol ping
+      register: controller_status
+      changed_when: false
+      failed_when: controller_status.rc != 0
+
+    # STEP 3: Check whether the selected job exists
+    - name: Retrieve selected Slurm job information
+      ansible.builtin.command:
+        argv:
+          - squeue
+          - --noheader
+          - --jobs
+          - "{{ target_job_id | string }}"
+          - --format=%i|%T|%N
+      register: job_details
+      changed_when: false
+      failed_when: false
+
+    # STEP 4: Stop if job is not found
+    - name: Validate that the selected job exists
+      ansible.builtin.assert:
+        that:
+          - job_details.rc == 0
+          - job_details.stdout | trim | length > 0
+        fail_msg: >
+          Job {{ target_job_id }} was not found in the active
+          Slurm queue. It may already have completed or may
+          not exist.
+
+    # STEP 5: Extract job information
+    - name: Store selected job information
+      ansible.builtin.set_fact:
+        selected_job: "{{ job_details.stdout_lines[0].split('|') }}"
+
+    # STEP 6: Validate the job state
+    - name: Check whether job is eligible for cancellation
+      ansible.builtin.assert:
+        that:
+          - selected_job | length >= 3
+          - selected_job[1] in allowed_job_states
+        fail_msg: >
+          Job {{ target_job_id }} is in state
+          {{ selected_job[1] | default('UNKNOWN') }}.
+          Automatic cancellation is not permitted for this state.
+
+    # STEP 7: Display information before cancellation
+    - name: Display selected job details
+      ansible.builtin.debug:
+        msg:
+          - "Job ID: {{ selected_job[0] }}"
+          - "Job state: {{ selected_job[1] }}"
+          - "Allocated nodes: {{ selected_job[2] }}"
+          - "Action: Request graceful termination"
+
+    # STEP 8: Send termination signal
+    - name: Request graceful job termination
+      ansible.builtin.command:
+        argv:
+          - scancel
+          - --signal=TERM
+          - "{{ target_job_id | string }}"
+      register: cancellation_result
+      changed_when: cancellation_result.rc == 0
+      failed_when: cancellation_result.rc != 0
+
+    # STEP 9: Wait for job to disappear from active queue
+    - name: Verify job cancellation
+      ansible.builtin.command:
+        argv:
+          - squeue
+          - --noheader
+          - --jobs
+          - "{{ target_job_id | string }}"
+          - --format=%i
+      register: post_cancel_status
+      changed_when: false
+      failed_when: false
+      retries: 6
+      delay: 5
+      until: post_cancel_status.stdout | trim | length == 0
+
+    # STEP 10: Report final result
+    - name: Confirm successful cancellation
+      ansible.builtin.assert:
+        that:
+          - post_cancel_status.stdout | trim | length == 0
+        fail_msg: >
+          Job {{ target_job_id }} is still present in the
+          Slurm queue after the cancellation request.
+        success_msg: >
+          Job {{ target_job_id }} is no longer present
+          in the active Slurm queue.

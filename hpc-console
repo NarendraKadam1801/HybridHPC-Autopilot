@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Read-only HPC terminal. Standard library only. No service or sudo required."""
+import sys,os,json,platform,subprocess as sp,time,shutil,threading,select,tty,termios,signal,datetime
+from pathlib import Path
+NODES=['cloud-master','cloud-worker1','local-node1','local-node2']
+HOST=platform.node().split('.')[0]
+MASTER=HOST==NODES[0]
+def read(path):
+    try:return Path(path).read_text().strip()
+    except OSError:return ''
+def run(*args):
+    try:return sp.run(args,capture_output=True,text=True,timeout=1.6,env=dict(os.environ,LC_ALL='C')).stdout.strip()
+    except (OSError,sp.TimeoutExpired):return ''
+def safe(s):return ''.join(c if ' '<=c<='~' else '?' for c in str(s))
+def thermal():
+    out=[]
+    for p in [*Path('/sys/class/hwmon').glob('hwmon*/temp*_input'),*Path('/sys/class/thermal').glob('thermal_zone*/temp')]:
+        try:t=int(read(p))/1000
+        except ValueError:continue
+        if -40<=t<=130:
+            label=read(p.parent/'name') or read(p.parent/'type') or p.parent.name
+            out.append(f'{label} {t:.1f} C')
+    return ', '.join(out) or 'Unavailable'
+def raw():
+    cores=[]
+    for line in read('/proc/stat').splitlines():
+        if line.startswith('cpu'):
+            v=list(map(int,line.split()[1:9]))
+            cores.append((sum(v),v[3]+v[4]))
+    net={}
+    for line in read('/proc/net/dev').splitlines()[2:]:
+        key,values=line.split(':');v=values.split()
+        net[key.strip()]=[int(v[0]),int(v[8]),int(v[2])+int(v[10])]
+    return time.monotonic(),cores,net
+def metadata():
+    cpu=dict(x.split(':',1) for x in run('lscpu').splitlines() if ':' in x)
+    model=cpu.get('Model name','').strip()
+    if model in ('','-'):model='VM / model hidden'
+    ips={x['ifname']:x['addr_info'][0]['local'] for x in json.loads(run('ip','-j','-4','addr') or '[]') if x['addr_info']}
+    return dict(host=HOST,model=model,arch=platform.machine(),kernel=platform.release(),
+        os=platform.freedesktop_os_release().get('PRETTY_NAME','Linux'),mesh=ips.get('tailscale0','--'),
+        ips=ips,virt=run('systemd-detect-virt') or 'unknown')
+def collect(meta,a,b):
+    dt=max(.001,b[0]-a[0])
+    usage=[round(100*(1-(y[1]-x[1])/(y[0]-x[0])),1) if y[0]>x[0] else None for x,y in zip(a[1],b[1])]
+    rates={k:[max(0,(v[i]-a[2][k][i])/dt) for i in range(2)]+v for k,v in b[2].items() if k in a[2] and k!='lo'}
+    m={k.rstrip(':'):int(v)*1024 for k,v,*_ in map(str.split,read('/proc/meminfo').splitlines())}
+    disk=shutil.disk_usage('/'); fs=os.statvfs('/')
+    services=['munge','chrony','tailscaled','prometheus-node-exporter']+(['slurmctld','slurmdbd','prometheus','hpc-backend','hpc-ai-worker','hpc-alertmanager','nfs-server'] if MASTER else ['slurmd'])
+    states=run('systemctl','is-active',*services).splitlines()
+    services=dict(zip(services,states)) if len(states)==len(services) else {}
+    if MASTER:
+        try:
+            health=json.loads(run('curl','-fsS','--max-time','1','http://127.0.0.1:8000/health'))
+            services['PostgreSQL (API)']='active' if health.get('postgres') is True else 'check'
+        except ValueError:services['PostgreSQL (API)']='unknown'
+    proc=list(Path('/proc').glob('[0-9]*'))
+    shared=next((r.split()[2] for r in read('/proc/mounts').splitlines() if r.split()[1]=='/hpc_share'),'export path' if MASTER else 'not mounted')
+    return dict(meta,usage=usage,rates=rates,temp=thermal(),mem=[m['MemTotal']-m['MemAvailable'],m['MemTotal']],
+        swap=[m['SwapTotal']-m['SwapFree'],m['SwapTotal']],disk=[disk.used,disk.total],free=disk.free,
+        inodes=[fs.f_files-fs.f_ffree,fs.f_files],services=services,shared=shared,procs=len(proc),
+        load=read('/proc/loadavg').split()[:3],up=int(float(read('/proc/uptime').split()[0])),
+        users=len(run('who').splitlines()),reboot=Path('/run/reboot-required').exists(),stamp=time.time())
+def stream(single=False):
+    meta=metadata();a=raw();time.sleep(.28)
+    while True:
+        b=raw();yield collect(meta,a,b);a=b
+        if single:return
+        time.sleep(3)
+def fmt(b):
+    for suffix in ['B','KiB','MiB','GiB','TiB']:
+        if b<1024 or suffix=='TiB':return f'{b:.1f} {suffix}'
+        b/=1024
+def paint(s,c=81):return f'\033[38;5;{c}m{s}\033[0m' if color else str(s)
+def meter(label,p,w,tail=''):
+    if p is None:return label+'  --'
+    n=max(4,min(32,w-15-len(tail)));k=max(0,min(n,round(n*p/100)))
+    return f'{label:<5} '+paint('━'*k,203 if p>=90 else 221 if p>=75 else 49)+paint('─'*(n-k),239)+f' {p:5.1f}% '+tail
+def duration(t):return f'{t//86400}d {t//3600%24:02}:{t//60%60:02}'
+def card(node,d,w,detail):
+    tag='AWS' if node.startswith('cloud') else 'EDGE'
+    number=NODES.index(node)+1
+    state=slurm.get(node,'--')
+    head=paint(f' {number:02}  {node:<14}',81)+paint(f' {tag} ',147)+paint(' '+safe(state)[:16],49 if state in ('idle','allocated','mixed','controller') else 221)
+    if not d:return [head,paint('     '+errors.get(node,'Connecting…'),215)]
+    v=d['usage'];lines=[head,' '+safe(d['model'])+f" / {len(v)-1} vCPU / "+d['arch'],
+        meter('CPU',v[0],w),' Cores  '+'   '.join(f'{i} {x:.1f}%' if x!=None else '--' for i,x in enumerate(v[1:]))]
+    for key,label in [('mem','RAM'),('disk','ROOT'),('swap','SWAP')]:
+        used,total=d[key]
+        lines.append(meter(label,used*100/total,w,f'{used/2**30:.1f}/{total/2**30:.1f} GiB') if total else label+'  disabled')
+    lines+=[' Temp   '+safe(d['temp'])[:w-9], ' Load   '+' / '.join(d['load'])+'   '+str(d['procs'])+' proc',
+            ' Mesh   '+d['mesh']+'   up '+duration(d['up'])]
+    rx,tx,*_=d['rates'].get('tailscale0',[None,None])
+    lines+=[' Mesh   '+(f'↓ {fmt(rx)}/s   ↑ {fmt(tx)}/s' if rx!=None else '--')]
+    bad=[k for k,s in d['services'].items() if s!='active']
+    lines.append(paint(' '+('Check '+', '.join(bad) if bad else 'Services active' if d['services'] else 'Services unknown')+('  / reboot due' if d['reboot'] else ''),221 if bad or d['reboot'] else 49))
+    if detail:
+        lines.extend(['',paint(' SYSTEM   /   '+d['os']),f" Kernel {d['kernel']}   VM {d['virt']}   Sessions {d['users']}",
+            ' Free   '+fmt(d['free'])+f"   Inodes {d['inodes'][0]:,} / {d['inodes'][1]:,}   Share {d['shared']}",
+            paint(' NETWORK   /   RX · TX · errors')])
+        for k,(r,t,rt,tt,e) in d['rates'].items():
+            if k in d['ips']:lines.append(f" {safe(k)} {d['ips'][k]}  {fmt(r)}/s ↓  {fmt(t)}/s ↑  errors {e}")
+        lines.append(paint(' SERVICES'))
+        for i in range(0,len(d['services']),2):
+            lines.append(' '+''.join(paint(f'{k} {s}'.ljust(36),49 if s=='active' else 203) for k,s in list(d['services'].items())[i:i+2]))
+        lines+=[' Sample UTC '+time.strftime('%H:%M:%S',time.gmtime(d['stamp']))]
+    return lines
+data={};errors={};slurm={};jobs='';stop=threading.Event();children={}
+def schedule():
+    global slurm,jobs
+    while True:
+        rows=run('sinfo','-N','-h','-o','%N %T').splitlines()
+        slurm={r.split()[0]:r.split()[1] for r in rows if len(r.split())>=2}
+        slurm[NODES[0]]='controller'
+        q=run('squeue','-h','-o','%i %T %N')
+        jobs=' • '.join(q.splitlines()[:3]) or 'No jobs reported'
+        if stop.wait(5):break
+def watch(node):
+    while not stop.is_set():
+        try:
+            if node==HOST:
+                for d in stream():
+                    data[node]=(time.monotonic(),d)
+                    if stop.is_set():return
+            else:
+                with sp.Popen(['ssh','-T','-n','-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oConnectTimeout=5','-oServerAliveInterval=5','-oServerAliveCountMax=2',node,'~/hpc-console --probe'],stdout=sp.PIPE,stderr=sp.DEVNULL,text=True) as p:
+                    children[node]=p
+                    for line in p.stdout:
+                        d=json.loads(line)
+                        if d['host']!=node:break
+                        data[node]=(time.monotonic(),d)
+                        if stop.is_set():break
+                    p.terminate()
+        except Exception:pass
+        data.pop(node,None);errors[node]='No telemetry · retrying'
+        stop.wait(6)
+def render(nodes,index):
+    width,height=shutil.get_terminal_size((132,50))
+    if '--once' in sys.argv:height=100
+    cols=2 if len(nodes)>1 and width>=96 else 1
+    w=min(98,(width-1)//cols-3)
+    now=time.monotonic()
+    active={n:d for n,(ts,d) in data.copy().items() if now-ts<12}
+    top=paint('  H P C   /   HYBRID COMPUTE',81)+paint(f'     {len(active)}/{len(nodes)} reporting   '+time.strftime('%H:%M:%S UTC',time.gmtime()),49)
+    if index<0 and height<4+9*(len(nodes)//cols):
+        compact=[top[:width-1] if not color else top,' NODE             SLURM         CPU    RAM   ROOT   TEMP']
+        for n in nodes:
+            d=active.get(n)
+            values='Waiting for data' if not d else f"{d['usage'][0] or 0:5.1f}% {100*d['mem'][0]/d['mem'][1]:4.0f}% {100*d['disk'][0]/d['disk'][1]:4.0f}%   {safe(d['temp'])}"
+            compact.append(paint(f" {n:16} {slurm.get(n,'--'):12} {values}"[:width-1],81 if d else 221))
+        return '\n'.join(compact+[' 1–4 Details   q Quit'])
+    out=[top,paint('  '+safe(jobs)[:width-4],147)]
+    targets=[nodes[index]] if index>=0 else nodes
+    if index>=0:cols=1;w=min(100,width-4)
+    import re
+    clean=lambda s:re.sub(r'\033\[[0-9;]*m','',s)
+    for i in range(0,len(targets),cols):
+        cards=[]
+        for n in targets[i:i+cols]:
+            if n in data and n not in active:errors[n]='Stale · waiting for fresh sample'
+            rows=card(n,active.get(n),w,index>=0)
+            if index<0 and height<4+13*(len(nodes)//cols):rows=[v for j,v in enumerate(rows) if j in (0,1,2,4,5,7,11)]
+            cards.append([paint('─'*w,31)]+rows)
+        for j in range(max(map(len,cards))):
+            row=''
+            for c in cards:
+                s=c[j] if j<len(c) else ''
+                l=clean(s)
+                row+=(s if len(l)<=w else l[:w])+' '*(max(0,w-len(l))+2)
+            out.append(row.rstrip())
+    foot='  0 Overview   1–4 Node details   q Quit' if len(nodes)>1 else '  q Quit'
+    if len(out)>=height:foot+='   / enlarge terminal for all rows'
+    return '\n'.join(out[:height-2]+[paint(foot,81)])
+if __name__=='__main__':
+    color=sys.stdout.isatty() and not os.getenv('NO_COLOR')
+    if '--probe' in sys.argv:
+        for item in stream():print(json.dumps(item),flush=True)
+    elif '--banner' in sys.argv:
+        slurm[HOST]='controller' if MASTER else 'worker'
+        print('\n'.join(card(HOST,next(stream(True)),min(84,shutil.get_terminal_size().columns-2),False)))
+        print(paint(' Run ~/hpc-console for live telemetry',81))
+    else:
+        nodes=NODES if MASTER else [HOST]
+        for fn,args in [(schedule,())]+[(watch,(n,)) for n in nodes]:
+            threading.Thread(target=fn,args=args,daemon=True).start()
+        old=None
+        try:
+            if '--once' in sys.argv or not sys.stdin.isatty() or not sys.stdout.isatty():
+                for _ in range(100):
+                    if len(data)==len(nodes) and slurm:break
+                    time.sleep(.1)
+                print(render(nodes,-1 if MASTER else 0))
+            else:
+                old=termios.tcgetattr(0);tty.setcbreak(0)
+                signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
+                print('\033[?1049h\033[?25l',end='')
+                index=-1 if MASTER else 0
+                while True:
+                    print('\033[H'+render(nodes,index).replace('\n','\033[K\n')+'\033[J',end='',flush=True)
+                    if select.select([sys.stdin],[],[],1)[0]:
+                        key=sys.stdin.read(1)
+                        if not key or key in 'qQ':break
+                        if MASTER and key in '01234':index=int(key)-1
+        except KeyboardInterrupt:pass
+        finally:
+            stop.set()
+            for p in list(children.values()):p.terminate()
+            if old:
+                termios.tcsetattr(0,termios.TCSADRAIN,old)
+                print('\033[?25h\033[?1049l',end='',flush=True)

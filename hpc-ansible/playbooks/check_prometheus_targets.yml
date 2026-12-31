@@ -1,0 +1,79 @@
+
+---
+- name: Monitor Prometheus scrape targets
+  hosts: head
+  become: false
+  gather_facts: false
+
+  vars:
+    prometheus_url: "http://127.0.0.1:9090"
+    prometheus_targets_api: "/api/v1/targets?state=active"
+
+  tasks:
+
+    - name: Check Prometheus service status
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - prometheus
+      register: prometheus_service
+      changed_when: false
+      failed_when: false
+
+    - name: Verify Prometheus service is active
+      ansible.builtin.assert:
+        that:
+          - prometheus_service.rc == 0
+        fail_msg: "Prometheus service is not active."
+        success_msg: "Prometheus service is active."
+
+    - name: Retrieve Prometheus active targets
+      ansible.builtin.uri:
+        url: "{{ prometheus_url }}{{ prometheus_targets_api }}"
+        method: GET
+        return_content: true
+        status_code: 200
+      register: prometheus_targets
+      changed_when: false
+
+    - name: Verify Prometheus API response
+      ansible.builtin.assert:
+        that:
+          - prometheus_targets.json.status == "success"
+        fail_msg: "Prometheus targets API returned an unsuccessful response."
+        success_msg: "Prometheus targets API is responding successfully."
+
+    - name: Calculate target health statistics
+      ansible.builtin.set_fact:
+        active_target_list: "{{ prometheus_targets.json.data.activeTargets | default([]) }}"
+        total_targets: "{{ prometheus_targets.json.data.activeTargets | default([]) | length | int }}"
+        healthy_targets: "{{ prometheus_targets.json.data.activeTargets | default([]) | selectattr('health', 'equalto', 'up') | list | length | int }}"
+        unhealthy_targets: "{{ prometheus_targets.json.data.activeTargets | default([]) | selectattr('health', 'equalto', 'down') | list | length | int }}"
+
+    - name: Display individual target health
+      ansible.builtin.debug:
+        msg:
+          - "Target: {{ item.scrapeUrl | default('Unknown') }}"
+          - "Job: {{ item.labels.job | default('Unknown') }}"
+          - "Health: {{ item.health | default('Unknown') }}"
+          - "Last scrape: {{ item.lastScrape | default('Not available') }}"
+      loop: "{{ active_target_list }}"
+      loop_control:
+        label: "{{ item.labels.job | default('Unknown') }}"
+
+    - name: Display Prometheus target health summary
+      ansible.builtin.debug:
+        msg:
+          - "Prometheus target monitoring completed."
+          - "Total active targets: {{ total_targets | int }}"
+          - "Healthy targets (UP): {{ healthy_targets | int }}"
+          - "Unhealthy targets (DOWN): {{ unhealthy_targets | int }}"
+          - >-
+            {% if (total_targets | int) == 0 %}
+            WARNING: No active monitoring targets found.
+            {% elif (unhealthy_targets | int) > 0 %}
+            WARNING: Some monitoring targets are DOWN.
+            {% else %}
+            All active monitoring targets are UP.
+            {% endif %}

@@ -1,13 +1,124 @@
+
 ---
-- name: Safely drain faulted node and ensure cloud-burst partition is active
-  hosts: cloud-master
-  become: yes
+- name: Safely drain a worker and verify cloud-burst partition
+  hosts: head
+  become: true
+  gather_facts: false
+
   vars:
-    ansible_become_pass: "HybridHPC2026!"
     target_node: "cloud-worker1"
+    burst_partition: "cloud-burst"
+
   tasks:
-    - name: Drain faulted target node safely
-      command: "scontrol update NodeName={{ target_node }} State=DRAIN Reason='AIOps_HighRisk_Remediation'"
-      when: target_node != 'cloud-master'
-    - name: Ensure cloud-burst partition is UP
-      command: "scontrol update PartitionName=cloud-burst State=UP"
+
+    - name: Validate target node is a registered worker in inventory
+      ansible.builtin.assert:
+        that:
+          - target_node in groups['workers']
+          - target_node != 'cloud-master'
+        fail_msg: >
+          Invalid target. Select a node from the workers inventory group.
+
+    - name: Check Slurm controller availability
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - ping
+      register: controller_status
+      changed_when: false
+      failed_when: controller_status.rc != 0
+
+    - name: Check whether target node exists in Slurm
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - show
+          - node
+          - "{{ target_node }}"
+      register: node_info
+      changed_when: false
+      failed_when: node_info.rc != 0
+
+    - name: Display current target node information
+      ansible.builtin.debug:
+        var: node_info.stdout_lines
+
+    - name: Check jobs currently assigned to target node
+      ansible.builtin.command:
+        argv:
+          - squeue
+          - --noheader
+          - --nodes
+          - "{{ target_node }}"
+          - --format=%i %T %j
+      register: running_jobs
+      changed_when: false
+      failed_when: running_jobs.rc != 0
+
+    - name: Display jobs before draining
+      ansible.builtin.debug:
+        msg: >-
+          Jobs on {{ target_node }}:
+          {{ running_jobs.stdout_lines | default([]) }}
+
+    - name: Drain target worker safely
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - update
+          - "NodeName={{ target_node }}"
+          - State=DRAIN
+          - Reason=AIOps_HighRisk_Remediation
+      when: "'State=DRAIN' not in node_info.stdout"
+      register: drain_result
+
+    - name: Verify cloud-burst partition exists
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - show
+          - partition
+          - "{{ burst_partition }}"
+      register: burst_info
+      changed_when: false
+      failed_when: burst_info.rc != 0
+
+    - name: Enable cloud-burst partition if it is not UP
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - update
+          - "PartitionName={{ burst_partition }}"
+          - State=UP
+      when: "'State=UP' not in burst_info.stdout"
+
+    - name: Verify final worker state
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - show
+          - node
+          - "{{ target_node }}"
+      register: final_node_info
+      changed_when: false
+      failed_when: final_node_info.rc != 0
+
+    - name: Verify final cloud-burst partition state
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - show
+          - partition
+          - "{{ burst_partition }}"
+      register: final_burst_info
+      changed_when: false
+      failed_when: final_burst_info.rc != 0
+
+    - name: Display final recovery preparation summary
+      ansible.builtin.debug:
+        msg:
+          - "Target worker: {{ target_node }}"
+          - "Worker drain requested: Yes"
+          - "Cloud-burst partition: {{ burst_partition }}"
+          - "Final worker information: {{ final_node_info.stdout }}"
+          - "Final partition information: {{ final_burst_info.stdout }}"

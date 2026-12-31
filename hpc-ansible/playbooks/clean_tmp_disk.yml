@@ -1,18 +1,144 @@
+
 ---
-- name: Clean stale temporary files older than 24h
+- name: Safely troubleshoot and clean temporary disk files
   hosts: "{{ target_node | default('cloud-worker1') }}"
-  become: yes
+  become: true
+  gather_facts: false
+
   vars:
-    ansible_become_pass: "HybridHPC2026!"
+    cleanup_path: /tmp
+    disk_usage_threshold: 80
+    critical_disk_threshold: 95
+    stale_file_age: 1d
+
+    # Safe default: never delete files automatically
+    cleanup_confirm: false
+
   tasks:
-    - name: Remove stale files in /tmp
-      find:
-        paths: /tmp
-        age: 1d
-        recurse: yes
-      register: old_tmp
-    - name: Delete matched files
-      file:
+
+    # STEP 1: Validate configuration
+    - name: Validate disk cleanup configuration
+      ansible.builtin.assert:
+        that:
+          - disk_usage_threshold | int >= 1
+          - disk_usage_threshold | int <= 100
+          - critical_disk_threshold | int >= disk_usage_threshold | int
+          - critical_disk_threshold | int <= 100
+        fail_msg: "Invalid disk usage thresholds."
+
+    # STEP 2: Check whether temporary directory exists
+    - name: Check temporary directory
+      ansible.builtin.stat:
+        path: "{{ cleanup_path }}"
+      register: tmp_directory
+
+    - name: Stop if temporary directory is unavailable
+      ansible.builtin.assert:
+        that:
+          - tmp_directory.stat.exists
+          - tmp_directory.stat.isdir
+        fail_msg: "Temporary directory is missing or is not a directory."
+
+    # STEP 3: Collect current disk usage
+    - name: Check temporary filesystem usage
+      ansible.builtin.command:
+        argv:
+          - df
+          - -P
+          - "{{ cleanup_path }}"
+      register: tmp_disk_before
+      changed_when: false
+
+    # STEP 4: Extract disk usage percentage
+    - name: Calculate disk usage percentage
+      ansible.builtin.set_fact:
+        disk_usage_percent: >-
+          {{ tmp_disk_before.stdout_lines[1].split()[4]
+          | regex_replace('%', '') | int }}
+
+    # STEP 5: Classify disk condition
+    - name: Display disk condition
+      ansible.builtin.debug:
+        msg: >-
+          Node {{ inventory_hostname }}:
+          Disk usage is {{ disk_usage_percent }}%.
+          {{
+            'CRITICAL'
+            if disk_usage_percent | int >= critical_disk_threshold | int
+            else 'HIGH'
+            if disk_usage_percent | int >= 90
+            else 'WARNING'
+            if disk_usage_percent | int >= disk_usage_threshold | int
+            else 'NORMAL'
+          }}
+
+    # STEP 6: Find stale temporary files
+    - name: Identify stale temporary files
+      ansible.builtin.find:
+        paths: "{{ cleanup_path }}"
+        age: "{{ stale_file_age }}"
+        age_stamp: mtime
+        recurse: true
+        file_type: file
+        hidden: true
+      register: stale_tmp
+      when: disk_usage_percent | int >= disk_usage_threshold | int
+
+    # STEP 7: Report cleanup candidates
+    - name: Display number of stale files
+      ansible.builtin.debug:
+        msg:
+          - "Stale files found: {{ stale_tmp.matched | default(0) }}"
+          - "Cleanup confirmation: {{ cleanup_confirm }}"
+      when: disk_usage_percent | int >= disk_usage_threshold | int
+
+    # STEP 8: Delete only after explicit approval
+    - name: Delete approved stale temporary files
+      ansible.builtin.file:
         path: "{{ item.path }}"
         state: absent
-      loop: "{{ old_tmp.files }}"
+      loop: "{{ stale_tmp.files | default([]) }}"
+      register: cleanup_results
+      when:
+        - disk_usage_percent | int >= disk_usage_threshold | int
+        - cleanup_confirm | bool
+      loop_control:
+        label: "{{ item.path }}"
+
+    # STEP 9: Collect disk usage after cleanup
+    - name: Check disk usage after cleanup
+      ansible.builtin.command:
+        argv:
+          - df
+          - -P
+          - "{{ cleanup_path }}"
+      register: tmp_disk_after
+      changed_when: false
+      when: cleanup_confirm | bool
+
+    - name: Calculate final disk usage
+      ansible.builtin.set_fact:
+        disk_usage_after: >-
+          {{ tmp_disk_after.stdout_lines[1].split()[4]
+          | regex_replace('%', '') | int }}
+      when: cleanup_confirm | bool
+
+    # STEP 10: Report recovery result
+    - name: Display final cleanup result
+      ansible.builtin.debug:
+        msg:
+          - "Disk usage before: {{ disk_usage_percent }}%"
+          - "Disk usage after: {{ disk_usage_after }}%"
+          - >-
+            {{
+              'Recovery successful'
+              if disk_usage_after | int < disk_usage_threshold | int
+              else 'Disk pressure remains - further investigation required'
+            }}
+      when: cleanup_confirm | bool
+
+    # STEP 11: Report when cleanup is not required
+    - name: Report normal disk condition
+      ansible.builtin.debug:
+        msg: "Disk usage is below the cleanup threshold. No cleanup required."
+      when: disk_usage_percent | int < disk_usage_threshold | int

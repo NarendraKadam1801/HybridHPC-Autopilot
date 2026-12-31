@@ -1,0 +1,10 @@
+.live-status {position:sticky; top:0; z-index:12; display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:14px 18px; background:#102439; color:#d7e8fa; border:1px solid #305272; border-radius:12px; margin-bottom:12px;}
+.live-status strong {color:#65e8ce}
+.live-status span {flex:1 1 220px; overflow-wrap:anywhere; max-height:5em; overflow:auto}
+.live-status.needs-review {background:#362810; border-color:#e5ac42}
+.live-status.needs-review strong {color:#ffcf70}
+.live-status button {cursor:pointer; background:#ffcf70; color:#172137; padding:10px 14px; border:0; border-radius:8px; font-weight:700}
+.open-incidents {color:#c4d8ec; margin:0 0 20px; overflow-wrap:anywhere}
+.open-incidents summary {cursor:pointer}
+.open-incidents article {padding:12px; border-bottom:1px solid #31506c; line-height:1.6}
+#approval-queue {scroll-margin-top:190px}

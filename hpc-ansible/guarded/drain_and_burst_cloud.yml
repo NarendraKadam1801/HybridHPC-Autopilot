@@ -1,0 +1,22 @@
+---
+- hosts: head
+  gather_facts: false
+  any_errors_fatal: true
+  become: false
+  tasks:
+    - name: Require explicit local worker drain with existing idle cloud capacity
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'cloud-master'
+          - target_node in ['local-node1','local-node2']
+          - confirm_target == 'drain:' + target_node
+          - apply_change is sameas true
+          - not ansible_check_mode
+          - not (enable_partition | default(false))
+    - name: Validate current approval and execute guarded drain
+      ansible.builtin.command:
+        argv: [/usr/bin/sudo, -n, /usr/local/sbin/hpc-approved]
+        stdin: "{{ ['drain_and_burst_cloud.yml',target_node] | to_json }}"
+      register: receipt
+    - ansible.builtin.debug:
+        msg: "{{ receipt.stdout | from_json }}"

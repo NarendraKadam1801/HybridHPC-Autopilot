@@ -1,0 +1,96 @@
+
+---
+- name: Check Prometheus monitoring health
+  hosts: head
+  become: false
+  gather_facts: false
+
+  vars:
+    prometheus_url: "http://127.0.0.1:9090"
+
+  tasks:
+
+    - name: Check whether Prometheus is installed
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - prometheus
+          - --property=LoadState
+          - --value
+      register: prometheus_installation
+      changed_when: false
+      failed_when: false
+
+    - name: Check Prometheus service status
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - prometheus
+      register: prometheus_service
+      changed_when: false
+      failed_when: false
+      when: prometheus_installation.stdout == "loaded"
+
+    - name: Check Prometheus HTTP health endpoint
+      ansible.builtin.uri:
+        url: "{{ prometheus_url }}/-/healthy"
+        method: GET
+        return_content: true
+        status_code: 200
+        timeout: 5
+      register: prometheus_api
+      failed_when: false
+      when:
+        - prometheus_installation.stdout == "loaded"
+        - prometheus_service.rc == 0
+
+    - name: Display Prometheus installation status
+      ansible.builtin.debug:
+        msg: >-
+          {% if prometheus_installation.stdout == "loaded" %}
+          Prometheus is installed.
+          {% else %}
+          Prometheus is not installed or its systemd service is unavailable.
+          Load state: {{ prometheus_installation.stdout | default('unknown') }}
+          {% endif %}
+
+    - name: Display Prometheus service status
+      ansible.builtin.debug:
+        msg: >-
+          {% if prometheus_installation.stdout != "loaded" %}
+          Service check skipped because Prometheus is not installed.
+          {% elif prometheus_service.rc == 0 %}
+          Prometheus service is ACTIVE.
+          {% else %}
+          Prometheus service is NOT ACTIVE.
+          Status: {{ prometheus_service.stdout | default('unknown') }}
+          {% endif %}
+
+    - name: Display Prometheus HTTP health
+      ansible.builtin.debug:
+        msg: >-
+          {% if prometheus_installation.stdout != "loaded" %}
+          HTTP health check skipped: Prometheus is not installed.
+          {% elif prometheus_service.rc != 0 %}
+          HTTP health check skipped: Prometheus service is not active.
+          {% elif prometheus_api.status | default(0) == 200 %}
+          Prometheus HTTP health endpoint is responding successfully.
+          Response: {{ prometheus_api.content | default('No response body') }}
+          {% else %}
+          Prometheus HTTP health check FAILED.
+          HTTP status: {{ prometheus_api.status | default('No response') }}
+          Error: {{ prometheus_api.msg | default('Unknown error') }}
+          {% endif %}
+
+    - name: Display Prometheus health summary
+      ansible.builtin.debug:
+        msg:
+          - "Prometheus health check completed."
+          - "Host: {{ inventory_hostname }}"
+          - "Installation state: {{ prometheus_installation.stdout | default('unknown') }}"
+          - "Service state: {{ prometheus_service.stdout | default('not checked') }}"
+          - "HTTP status: {{ prometheus_api.status | default('not checked') }}"
+          - "Monitoring mode: READ ONLY"
+          - "No service or configuration changes were made."

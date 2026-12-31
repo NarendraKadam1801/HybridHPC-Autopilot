@@ -1,0 +1,218 @@
+
+---
+- name: Collect cluster health information from master
+  hosts: head
+  become: false
+  gather_facts: false
+
+  vars:
+    prometheus_url: "http://127.0.0.1:9090"
+    stale_after_seconds: 300
+
+  tasks:
+
+    - name: Check Slurm controller
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - ping
+      register: slurm_controller
+      changed_when: false
+      failed_when: false
+
+    - name: Collect Slurm node states
+      ansible.builtin.command:
+        argv:
+          - sinfo
+          - -N
+          - -h
+          - -o
+          - "%N|%T|%P"
+      register: slurm_nodes
+      changed_when: false
+      failed_when: false
+
+    - name: Check Prometheus service
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - prometheus
+      register: prometheus_service
+      changed_when: false
+      failed_when: false
+
+    - name: Retrieve Prometheus target information
+      ansible.builtin.uri:
+        url: "{{ prometheus_url }}/api/v1/targets?state=active"
+        method: GET
+        return_content: true
+        status_code: 200
+      register: prometheus_api
+      changed_when: false
+      failed_when: false
+
+    - name: Calculate Prometheus target statistics
+      ansible.builtin.set_fact:
+        prometheus_total: "{{ prometheus_api.json.data.activeTargets | default([]) | length | int }}"
+        prometheus_up: "{{ prometheus_api.json.data.activeTargets | default([]) | selectattr('health', 'equalto', 'up') | list | length | int }}"
+        prometheus_down: "{{ prometheus_api.json.data.activeTargets | default([]) | selectattr('health', 'equalto', 'down') | list | length | int }}"
+      when:
+        - prometheus_api.status | default(0) == 200
+        - prometheus_api.json.status | default('') == 'success'
+
+    - name: Read project database and calculate age of worker records
+      ansible.builtin.command:
+        chdir: /home/acc-hpc/hpc-backend
+        argv:
+          - .venv/bin/python
+          - -c
+          - |
+            from app.database import SessionLocal
+            from sqlalchemy import text
+            import json
+            with SessionLocal() as db:
+                db.execute(text("SET TRANSACTION READ ONLY"))
+                db.execute(text("SET LOCAL statement_timeout='5s'"))
+                assert db.scalar(text("select current_database()")) == 'hybrid_hpc_db'
+                print(json.dumps(dict(db.execute(text('''
+                  SELECT node_name, floor(extract(epoch FROM now()-last_seen_at))::int
+                  FROM cluster_nodes
+                ''')).all())))
+      environment:
+        PGCONNECT_TIMEOUT: '5'
+      register: db_check
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Record database results
+      ansible.builtin.set_fact:
+        db_status: "{{ 'READY' if db_check.rc | default(1) == 0 else 'UNAVAILABLE' }}"
+        ages: "{{ (db_check.stdout | from_json) if db_check.rc | default(1) == 0 else {} }}"
+        max_age: "{{ stale_after_seconds | int }}"
+
+    - name: Display master health collection status
+      ansible.builtin.debug:
+        msg:
+          - "Slurm controller: {{ slurm_controller.stdout | default('Unavailable') }}"
+          - "Slurm nodes: {{ slurm_nodes.stdout | default('Unavailable') }}"
+          - "Prometheus service: {{ prometheus_service.stdout | default('Unknown') }}"
+          - "Prometheus targets UP: {{ prometheus_up | default('Unknown') }}"
+          - "Prometheus targets DOWN: {{ prometheus_down | default('Unknown') }}"
+          - "PostgreSQL application query: {{ db_status }}"
+
+- name: Collect worker health information
+  hosts: workers
+  become: false
+  gather_facts: false
+
+  tasks:
+
+    - name: Collect CPU utilization
+      ansible.builtin.command:
+        argv:
+          - vmstat
+          - 1
+          - 2
+      register: worker_cpu
+      changed_when: false
+
+    - name: Collect memory information
+      ansible.builtin.command:
+        argv:
+          - free
+          - -m
+      register: worker_memory
+      changed_when: false
+
+    - name: Collect root disk usage
+      ansible.builtin.command:
+        argv:
+          - df
+          - -P
+          - /
+      register: worker_disk
+      changed_when: false
+
+    - name: Check NFS shared directory accessibility
+      ansible.builtin.stat:
+        path: /hpc_share
+      register: worker_nfs_directory
+
+    - name: Check NFS shared storage mount
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -n
+          - -M
+          - /hpc_share
+          - -t
+          - nfs,nfs4
+          - -o
+          - SOURCE,FSTYPE,TARGET
+      register: worker_nfs
+      changed_when: false
+      failed_when: false
+
+    - name: Mark successful live worker collection for this run
+      ansible.builtin.set_fact:
+        collected_now: true
+
+    - name: Display worker health information
+      ansible.builtin.debug:
+        msg:
+          - "Worker: {{ inventory_hostname }}"
+          - "CPU information: {{ worker_cpu.stdout_lines | last }}"
+          - "Memory information: {{ worker_memory.stdout_lines }}"
+          - "Disk information: {{ worker_disk.stdout_lines }}"
+          - "NFS mount: {{ worker_nfs.stdout | default('Unavailable') }}"
+          - "NFS directory exists: {{ worker_nfs_directory.stat.exists | default(false) }}"
+
+
+- name: Generate consolidated cluster health report
+  hosts: head
+  become: false
+  gather_facts: false
+
+  tasks:
+
+    - name: Display final cluster health summary
+      ansible.builtin.debug:
+        msg:
+          - "=========================================="
+          - "       HYBRID HPC CLUSTER HEALTH REPORT"
+          - "=========================================="
+          - ""
+          - "MASTER NODE: {{ inventory_hostname }}"
+          - "Slurm controller: {{ hostvars[inventory_hostname].slurm_controller.stdout | default('Unknown') }}"
+          - ""
+          - "SLURM NODE STATES:"
+          - "{{ hostvars[inventory_hostname].slurm_nodes.stdout | default('Unavailable') }}"
+          - ""
+          - "PROMETHEUS:"
+          - "Service: {{ hostvars[inventory_hostname].prometheus_service.stdout | default('Unknown') }}"
+          - "Total targets: {{ hostvars[inventory_hostname].prometheus_total | default('Unknown') }}"
+          - "Targets UP: {{ hostvars[inventory_hostname].prometheus_up | default('Unknown') }}"
+          - "Targets DOWN: {{ hostvars[inventory_hostname].prometheus_down | default('Unknown') }}"
+          - ""
+          - "POSTGRESQL:"
+          - "Application query: {{ db_status }}"
+
+    - name: Report availability and freshness for every inventory worker
+      vars:
+        age: "{{ ages.get(item) | default(-1, true) if ages.get(item) != 0 else 0 }}"
+        states: "{{ slurm_nodes.stdout_lines | default([]) | select('match', '^' ~ (item | regex_escape) ~ '[|]') | list }}"
+        scheduler_ok: "{{ states | length > 0 and (states | reject('search', '(?i)^[^|]+[|](idle|allocated|mixed|completing)[|]') | list | length == 0) }}"
+        fresh: "{{ age | int >= 0 and age | int <= max_age | int }}"
+        live: "{{ hostvars[item].collected_now | default(false) | bool }}"
+        mounted: "{{ hostvars[item].worker_nfs.rc | default(1) == 0 and hostvars[item].worker_nfs_directory.stat.isdir | default(false) }}"
+      ansible.builtin.debug:
+        msg: >-
+          {{ item }} {{ 'OK' if (scheduler_ok | bool and fresh | bool and live | bool and mounted | bool) else 'ATTENTION' }}
+          Slurm={{ states | join(',') or 'MISSING' }}
+          collection={{ 'LIVE' if live | bool else 'UNAVAILABLE' }}
+          record={{ 'FRESH' if fresh | bool else 'STALE_OR_MISSING' }}
+          age_seconds={{ age }}
+          NFS={{ 'MOUNTED' if mounted | bool else 'UNCONFIRMED' }}
+      loop: "{{ groups['workers'] }}"

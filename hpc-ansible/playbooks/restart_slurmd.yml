@@ -1,21 +1,164 @@
+
 ---
-- name: Recover Slurm Worker Daemon and Resume Node
-  hosts: "{{ target_node }}"
-  become: yes
+- name: Perform safe Slurm worker recovery
+  hosts: "{{ target_node | default('workers') }}"
+  become: true
+  gather_facts: false
+  serial: 1
+
+  vars:
+    resume_node: false
+
   tasks:
-    - name: Synchronize system clock via Chrony
-      command: chronyc -a makestep
-      ignore_errors: yes
 
-    - name: Restart munge and slurmd services
-      systemd:
-        name: "{{ item }}"
-        state: restarted
-        enabled: yes
-      loop:
-        - munge
-        - slurmd
-
-    - name: Clear DRAIN/DOWN state in Slurm controller
+    # STEP 1: Verify Slurm controller
+    - name: Check Slurm controller availability
+      ansible.builtin.command:
+        cmd: scontrol ping
       delegate_to: cloud-master
-      command: "scontrol update NodeName={{ target_node }} State=RESUME"
+      become: false
+      register: controller_check
+      changed_when: false
+      failed_when: controller_check.rc != 0
+
+    # STEP 2: Check Chrony synchronization
+    - name: Attempt clock correction
+      ansible.builtin.command:
+        cmd: chronyc -a makestep
+      register: chrony_step
+      changed_when: false
+      failed_when: false
+
+    - name: Verify clock synchronization
+      ansible.builtin.command:
+        cmd: chronyc waitsync 5 0.5
+      register: chrony_check
+      changed_when: false
+      failed_when: false
+
+    - name: Report time synchronization
+      ansible.builtin.debug:
+        msg: >-
+          Chrony synchronization:
+          {{ 'Successful' if chrony_check.rc == 0
+          else 'Not synchronized - investigate time source' }}
+
+    - name: Stop recovery if clock is not synchronized
+      ansible.builtin.assert:
+        that:
+          - chrony_check.rc == 0
+        fail_msg: >
+          Clock synchronization failed on {{ inventory_hostname }}.
+          Check Chrony configuration and time sources before continuing.
+
+    # STEP 3: Check MUNGE service
+    - name: Check MUNGE service status
+      ansible.builtin.command:
+        cmd: systemctl is-active munge
+      register: munge_status
+      changed_when: false
+      failed_when: false
+
+    - name: Start or restart MUNGE if inactive
+      ansible.builtin.systemd:
+        name: munge
+        state: restarted
+        enabled: true
+      when: munge_status.rc != 0
+
+    # STEP 4: Verify MUNGE authentication
+    - name: Test local MUNGE authentication
+      ansible.builtin.shell:
+        cmd: munge -n | unmunge
+      register: munge_test
+      changed_when: false
+      failed_when: false
+
+    - name: Stop recovery if MUNGE authentication fails
+      ansible.builtin.assert:
+        that:
+          - munge_test.rc == 0
+        fail_msg: >
+          MUNGE authentication failed on {{ inventory_hostname }}.
+          Check munge.key, ownership, permissions and clock synchronization.
+
+    # STEP 5: Validate Slurm worker configuration
+    - name: Test Slurm daemon configuration
+      ansible.builtin.command:
+        cmd: slurmd -C
+      register: slurm_config
+      changed_when: false
+      failed_when: false
+
+    - name: Stop recovery if Slurm configuration is invalid
+      ansible.builtin.assert:
+        that:
+          - slurm_config.rc == 0
+        fail_msg: >
+          Slurm configuration validation failed on {{ inventory_hostname }}.
+          Inspect slurm.conf and node configuration.
+
+    # STEP 6: Restart Slurm worker daemon
+    - name: Restart slurmd service
+      ansible.builtin.systemd:
+        name: slurmd
+        state: restarted
+        enabled: true
+
+    # STEP 7: Wait for service startup
+    - name: Wait for slurmd to become active
+      ansible.builtin.command:
+        cmd: systemctl is-active slurmd
+      register: slurmd_status
+      changed_when: false
+      failed_when: false
+      retries: 6
+      delay: 5
+      until: slurmd_status.rc == 0
+
+    # STEP 8: Verify service result
+    - name: Confirm slurmd recovery
+      ansible.builtin.assert:
+        that:
+          - slurmd_status.rc == 0
+        fail_msg: >
+          slurmd failed to become active on {{ inventory_hostname }}.
+
+      # STEP 9: Check worker state in Slurm
+    - name: Retrieve worker state from controller
+      ansible.builtin.command:
+        argv:
+          - scontrol
+          - show
+          - node
+          - "{{ inventory_hostname }}"
+      delegate_to: cloud-master
+      become: false
+      register: node_information
+      changed_when: false
+      failed_when: node_information.rc != 0
+
+    - name: Verify worker registration
+      ansible.builtin.assert:
+        that:
+          - "'State=IDLE' in node_information.stdout or 'State=ALLOCATED' in node_information.stdout or 'State=MIXED' in node_information.stdout"
+        fail_msg: >
+          Worker {{ inventory_hostname }} is not in a healthy
+          scheduling state. Investigate before considering recovery successful.
+
+    - name: Report worker state
+      ansible.builtin.debug:
+        msg:
+          - "Worker: {{ inventory_hostname }}"
+          - "Controller verification: Passed"
+          - "{{ node_information.stdout_lines }}"
+
+    # STEP 11: Final report
+    - name: Display recovery summary
+      ansible.builtin.debug:
+        msg:
+          - "Worker: {{ inventory_hostname }}"
+          - "MUNGE authentication: Passed"
+          - "Slurmd service: Active"
+          - "Controller verification: {{ 'Passed' if node_information.rc == 0 else 'Failed' }}"
+          - "Resume requested: {{ resume_node }}"

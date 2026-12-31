@@ -1,0 +1,138 @@
+
+---
+- name: Monitor NFS shared storage health
+  hosts: "{{ target_node | default('cloud-worker1') }}"
+  become: false
+  gather_facts: false
+
+  vars:
+    nfs_server: "192.0.2.10"
+    nfs_export: "/hpc_share"
+    nfs_mount: "/hpc_share"
+    nfs_test_file: "/hpc_share/.nfs_health_check_{{ inventory_hostname }}"
+
+  tasks:
+
+    - name: Check NFS server connectivity
+      ansible.builtin.wait_for:
+        host: "{{ nfs_server }}"
+        port: 2049
+        timeout: 5
+        state: started
+      register: nfs_server_status
+      failed_when: false
+
+    - name: Check NFS export availability
+      ansible.builtin.command:
+        argv:
+          - showmount
+          - -e
+          - "{{ nfs_server }}"
+      register: nfs_export_status
+      changed_when: false
+      failed_when: false
+      when: nfs_server_status is succeeded
+
+    - name: Check NFS mount information
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -n
+          - -T
+          - "{{ nfs_mount }}"
+          - -o
+          - SOURCE,FSTYPE,TARGET
+      register: nfs_mount_status
+      changed_when: false
+      failed_when: false
+
+    - name: Check shared directory accessibility
+      ansible.builtin.stat:
+        path: "{{ nfs_mount }}"
+      register: nfs_directory_status
+
+    - name: Check shared directory ownership
+      ansible.builtin.command:
+        argv:
+          - stat
+          - -c
+          - "%U:%G %a"
+          - "{{ nfs_mount }}"
+      register: nfs_ownership
+      changed_when: false
+      failed_when: false
+
+    - name: Test shared directory write access
+      ansible.builtin.command:
+        argv:
+          - touch
+          - "{{ nfs_test_file }}"
+      register: nfs_write_test
+      changed_when: nfs_write_test.rc == 0
+      failed_when: false
+      when:
+        - nfs_directory_status.stat.exists | default(false)
+        - nfs_directory_status.stat.isdir | default(false)
+
+    - name: Remove temporary NFS test file
+      ansible.builtin.file:
+        path: "{{ nfs_test_file }}"
+        state: absent
+      register: nfs_test_cleanup
+      failed_when: false
+      when: nfs_write_test.rc | default(1) == 0
+
+    - name: Display NFS server status
+      ansible.builtin.debug:
+        msg: >-
+          {% if nfs_server_status is succeeded %}
+          NFS server is reachable on port 2049.
+          {% else %}
+          NFS server is not reachable.
+          {% endif %}
+
+    - name: Display NFS export status
+      ansible.builtin.debug:
+        msg: >-
+          {{ nfs_export_status.stdout | default('NFS export check skipped or failed.') }}
+
+    - name: Display NFS mount status
+      ansible.builtin.debug:
+        msg: >-
+          {% if nfs_mount_status.rc == 0 and 'nfs' in nfs_mount_status.stdout %}
+          NFS mount is active: {{ nfs_mount_status.stdout }}
+          {% else %}
+          NFS mount is missing or not an NFS filesystem.
+          {{ nfs_mount_status.stdout | default('No mount information') }}
+          {% endif %}
+
+    - name: Display shared directory status
+      ansible.builtin.debug:
+        msg:
+          - "Directory: {{ nfs_mount }}"
+          - "Exists: {{ nfs_directory_status.stat.exists | default(false) }}"
+          - "Is directory: {{ nfs_directory_status.stat.isdir | default(false) }}"
+          - "Ownership and permissions: {{ nfs_ownership.stdout | default('Not available') }}"
+
+    - name: Display NFS write test status
+      ansible.builtin.debug:
+        msg: >-
+          {% if nfs_write_test.rc | default(1) == 0 and nfs_test_cleanup is not skipped and nfs_test_cleanup is succeeded %}
+          NFS write and cleanup tests successful.
+          {% elif nfs_write_test.rc | default(1) == 0 %}
+          Write succeeded, but temporary file cleanup needs verification.
+          {% else %}
+          NFS write test failed or was skipped.
+          {% endif %}
+
+    - name: Display NFS health summary
+      ansible.builtin.debug:
+        msg:
+          - "NFS health check completed."
+          - "Node: {{ inventory_hostname }}"
+          - "NFS server: {{ nfs_server }}"
+          - "NFS mount: {{ nfs_mount }}"
+          - "Mount command result: {{ nfs_mount_status.rc }}"
+          - "Write test result: {{ nfs_write_test.rc | default('not executed') }}"
+          - "Monitoring mode: Diagnostic"
+          - "Existing shared files were not modified."
