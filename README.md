@@ -1,5 +1,7 @@
 # HybridHPC Autopilot
 
+[![Repository validation](https://github.com/NarendraKadam1801/HybridHPC-Autopilot/actions/workflows/ci.yml/badge.svg)](https://github.com/NarendraKadam1801/HybridHPC-Autopilot/actions/workflows/ci.yml)
+
 **AI-Driven Hybrid Cluster Monitoring and Automated Troubleshooting System**
 
 An academic HPC operations platform developed for the Advanced Certification Course in High Performance Computing – Artificial Intelligence (ACC HPC-AI), C-DAC ACTS, Pune. It connects a small hybrid Slurm cluster to an observability and AI-assisted incident management platform. It is designed to help operators identify failures, decide on a bounded response and verify recovery without granting an AI model unrestricted administrative access.
@@ -136,7 +138,7 @@ python3 -m unittest discover -s tests -v
 node --test tests/freshness.test.mjs
 ```
 
-These tests use synthetic samples and no live nodes, credentials, network calls or AI provider. The GitHub workflow is in [repository CI](.github/workflows/ci.yml).
+These tests use synthetic samples and no live nodes, credentials, network calls or AI provider. The GitHub workflow also validates YAML, builds the frontend and checks backend dependency resolution and fail-closed API access. See [repository CI](.github/workflows/ci.yml).
 
 ## Team subsystem responsibilities
 

@@ -32,3 +32,9 @@ The application held 114 attempts (77 local, 36 cloud and 1 mixed). Mean wait am
 ## Scope of repository testing
 
 Run the [offline checks](../tests/README.md). They exercise present source functions against fixed synthetic evidence and check syntax and links. They do not require a live cluster and do not represent live integration, security penetration testing, operational availability or AI accuracy.
+
+## Current public-source verification (31 December 2026)
+
+On an isolated checkout, Python 3.12 ran 29 source/policy tests, Node.js ran six freshness tests, 23 playbook/example YAML files parsed, and the locked React/Vite frontend built successfully. The inferred backend direct dependencies resolved in a fresh virtual environment and pip reported no broken requirements. The additional FastAPI smoke test verified missing private enrollment fails closed, generated disposable synthetic enrollment, registered 24 OpenAPI paths and rejected three unauthenticated in-process requests. No cluster service, database, AI provider or repair was invoked.
+
+These are local source and build checks. The GitHub Actions workflow records independent results for the published commits.

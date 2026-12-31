@@ -14,3 +14,7 @@ Python uses only the standard library. For modules whose normal imports initiali
 Coverage includes threshold boundaries, sustained/changed/missing evidence, false stall prevention, wrong worker, stale or duplicate recovery samples, natural recovery, malformed or unsupported AI recommendations and dashboard expiration. Source syntax and documentation file links are checked as well.
 
 The workflow also parses illustrative configuration YAML and builds the frontend from its package lock. These checks are **unit and build checks**, not end-to-end authentication, live scheduling, model accuracy, database restore, Ansible deployment or production verification. Historical evaluations are reported separately in [evaluation notes](../docs/EVALUATION.md).
+
+## Optional backend smoke check
+
+After installing the direct dependencies in a disposable virtual environment, run `python tests/smoke_backend.py` from repository root. This checks that missing private enrollment fails closed, generates temporary synthetic enrollment and imports the actual FastAPI app, verifies the OpenAPI routes, then exercises three rejected unauthenticated requests in-process. It does not run the application lifespan, connect to a database, call an AI provider, issue a repair or prove complete access control. The temporary enrollment is removed automatically. The CI backend-smoke job installs and checks dependencies before this test.

@@ -60,7 +60,7 @@ Review the dashboard/API origin and deployment settings before serving the built
 
 ## 6. Verification
 
-From the repository root, run the [offline tests](../tests/README.md). They do not require any production dependency or credentials. After reviewing your lab-specific configuration, verify actual scheduler state, freshness of metrics, storage, authentication and read-only health before trying any approved repair. See [guarded operation guidance](../hpc-ansible/guarded/OPERATIONS.md) and [deployment overview](DEPLOYMENT_AND_OPERATIONS.md). Test administrator review, expiry, refusal and post-action verification separately.
+From the repository root, run the [offline tests](../tests/README.md). They do not require any production dependency or credentials. To validate backend dependency resolution and OpenAPI route registration without live infrastructure, also use the isolated `python tests/smoke_backend.py` described in the [test guide](../tests/README.md) (from repository root with the backend virtual environment active). After reviewing your lab-specific configuration, verify actual scheduler state, freshness of metrics, storage, authentication and read-only health before trying any approved repair. See [guarded operation guidance](../hpc-ansible/guarded/OPERATIONS.md) and [deployment overview](DEPLOYMENT_AND_OPERATIONS.md). Test administrator review, expiry, refusal and post-action verification separately.
 
 ## Reproducibility gaps
 
